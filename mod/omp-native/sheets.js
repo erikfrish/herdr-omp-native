@@ -81,18 +81,42 @@ export function drawPicker(n, R, env) {
   const current = new Set(p.current ?? []);
   // Narrow sheets keep the higher-priority fact columns only.
   const wide = p.size === "lg" || p.size === "screen";
-  const cols = [...(p.columns ?? [])].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0)).slice(0, wide ? 6 : 2)
+  // A side preview takes a third of a wide sheet: then the four most important columns fit.
+  const cols = [...(p.columns ?? [])].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0)).slice(0, wide ? (p.preview === "side" ? 4 : 6) : 2)
     .sort((a, b) => (p.columns ?? []).indexOf(a) - (p.columns ?? []).indexOf(b));
   const selIndex = rows.findIndex((r) => r.item?.id === p.selected);
+  // A fact as text (null: drawn otherwise, a bar, or not a number).
+  const fmt = (c, v) => typeof v !== "number" || c.format === "bar" ? null
+    : c.format === "elapsed" || c.format === "time" ? ago(v)
+    : c.format === "price" ? `$${v < 1 ? v.toFixed(3) : v.toFixed(2)}`
+    : v >= 1e6 ? `${(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)}M` : v >= 1e3 ? `${Math.round(v / 1e3)}K` : String(v);
+  // Fact columns have fixed widths, the widest value's (or head's), so a header row
+  // (columns[].head) lines up with them.
+  const items = rows.filter((r) => r.item).map((r) => r.item);
+  const widths = new Map(cols.map((c) => {
+    if (c.format === "bar") return [c.id, 48];
+    const len = (v) => (v == null ? 0 : (fmt(c, v) ?? (typeof v === "string" ? v : "")).length);
+    const chars = Math.max(c.min ?? 3, String(c.head ?? "").length, ...items.map((it) => len(it.facts?.[c.id])));
+    return [c.id, Math.min(160, Math.ceil(chars * 8) + 6)];
+  }));
+  const colW = (c) => widths.get(c.id);
   const fact = (c, v) => {
-    if (v == null) return div().flex_none().w((c.min ?? 6) * 8);
+    const box = div().flex_none().w(colW(c));
+    if (v == null) return box;
     if (c.format === "bar" && typeof v === "number") {
-      return div().flex_none().w(48).h(4).rounded(2).bg(t.hover).child(div().h_full().w(`${Math.round(v * 100)}%`).rounded(2).bg(t.accent));
+      return box.h(4).rounded(2).bg(t.hover).child(div().h_full().w(`${Math.round(v * 100)}%`).rounded(2).bg(t.accent));
     }
-    let s = typeof v === "number" ? (c.format === "elapsed" || c.format === "time" ? ago(v) : v >= 1e6 ? `${(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)}M` : v >= 1e3 ? `${Math.round(v / 1e3)}K` : String(v)) : null;
+    const s = fmt(c, v);
     const el = s != null ? div().child(s) : R.text(v, { size: 12, nowrap: true });
-    return div().flex_none().min_w((c.min ?? 5) * 7.5).flex().justify_end().font_family(R.e.mono).text_size(12).text_color(c.format === "dim" ? t.dim : t.muted).child(el);
+    return box.overflow_hidden().flex().justify_end().font_family(R.e.mono).text_size(12).text_color(c.format === "dim" ? t.dim : t.muted).child(el);
   };
+  const heads = !cards && cols.some((c) => c.head)
+    ? h_flex().flex_none().mx(6).px(8).gap(10).h(22).items_center().text_size(11).text_color(t.dim)
+      .child(div().flex_1())
+      .children(cols.map((c) => div().flex_none().w(colW(c)).flex().justify_end().child(String(c.head ?? ""))))
+    : null;
+  // Tree and timeline pickers indent items by their depth.
+  const nested = p.layout === "tree" || p.layout === "timeline";
   const row = (r, i) => {
     if (r.group) {
       return h_flex().id(`pg-${i}`).h(GROUP_ROW).items_end().px(12).pb(4).gap(6).text_size(11.5).text_color(t.dim)
@@ -103,6 +127,7 @@ export function drawPicker(n, R, env) {
     const sel = it.id === p.selected;
     const off = !!it.disabled;
     return h_flex().id(`pi-${it.id}`).h(cards ? CARD_ROW : ROW).mx(6).px(8).gap(10).items_center().rounded(7).min_w(0)
+      .when(nested && (it.depth ?? 0) > 0, (el) => el.pl(8 + it.depth * 14))
       .when(sel, (el) => el.bg(t.selected ?? t.hover))
       .when(!off, (el) => el.cursor_pointer().hover((s) => s.bg(sel ? t.selected ?? t.hover : t.hover)))
       .when(off, (el) => el.opacity(0.45))
@@ -114,7 +139,7 @@ export function drawPicker(n, R, env) {
       // The label keeps its width (chips and badges after it clip at the column's edge);
       // an inline detail takes what is left and clips, so a long task summary never runs
       // over the label or the fact columns.
-      .child(v_flex().min_w(0).overflow_hidden().gap(1)
+      .child(v_flex().min_w(96).overflow_hidden().gap(1)
         .when(cards || it.detail == null, (el) => el.flex_1())
         .when(!cards && it.detail != null, (el) => el.flex_shrink(1).max_w("60%"))
         .child(h_flex().gap(6).items_center().min_w(0)
@@ -134,9 +159,11 @@ export function drawPicker(n, R, env) {
   const SPAN = 120;
   const from = Math.max(0, Math.min(rows.length - SPAN, (selIndex < 0 ? 0 : selIndex) - SPAN / 2));
   const windowed = rows.slice(from, from + SPAN);
-  env.pickerSelected(n.id, selIndex - from + (from > 0 ? 1 : 0), p.selected);
+  // The list's item index of the selection: rows before it are the header and "N above".
+  env.pickerSelected(n.id, selIndex - from + (from > 0 ? 1 : 0) + (heads ? 1 : 0), p.selected);
   const list = rows.length
     ? v_flex().id(`pl-${n.id}`).flex_1().min_h(0).overflow_y_scroll().track_scroll(env.pickerScroll)
+      .when(!!heads, (el) => el.child(heads))
       .when(from > 0, (el) => el.child(div().px(14).py(4).text_size(11.5).text_color(t.dim).child(`${from} above`)))
       .children(windowed.map((r, k) => row(r, from + k)))
       .when(from + SPAN < rows.length, (el) => el.child(div().px(14).py(4).text_size(11.5).text_color(t.dim).child(`${rows.length - from - SPAN} more`)))

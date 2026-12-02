@@ -294,15 +294,21 @@ export class Renderer {
     return el;
   }
 
-  /** A floating card shown while the pointer rests on the node: the prop's node tree, drawn here. */
-  hovercard(n, el) {
+  /** A wire node tree carried in a prop (a hovercard, a table cell) as nodes this renderer
+   *  draws; ids under `owner`, ages from its frame. */
+  mount(owner, wire, tag) {
     let i = 0;
     const mount = (w, parent) => {
-      const node = { id: `${n.id}~hc${i++}`, k: String(w.k), p: w.p ?? {}, c: [], parent, seen: n.seen };
+      const node = { id: `${owner.id}~${tag}${i++}`, k: String(w.k), p: w.p ?? {}, c: [], parent, seen: owner.seen };
       node.c = (w.c ?? []).map((c) => mount(c, node));
       return node;
     };
-    const root = mount(n.p.hovercard, null);
+    return mount(wire, null);
+  }
+
+  /** A floating card shown while the pointer rests on the node: the prop's node tree, drawn here. */
+  hovercard(n, el) {
+    const root = this.mount(n, n.p.hovercard, "hc");
     const wide = root.k === "md";
     return HoverCard.new(`hc-${n.id}`).anchor("top_left").open_delay(350).trigger(el)
       .content(v_flex().id(`hcc-${n.id}`).w(wide ? 520 : 340).max_h(420).overflow_y_scroll().p(12).gap(8).rounded(10)
@@ -505,7 +511,7 @@ export class Renderer {
       .children(lines.map((line, i) => {
         const no = nums ? nums[i] : start + i;
         const tone = marks.get(no);
-        return h_flex().id(`${id}-${i}`).gap(10).min_w(0).when(!!tone, (el) => el.bg(this.tone(tone)).opacity(0.9))
+        return h_flex().id(`${id}-${i}`).gap(10).min_w(0).when(!!tone, (el) => el.bg(mix(this.tone(tone), t.background, 0.18)))
           .when(opts.numbers !== false && opts.numbered, (el) => el.child(div().flex_none().w(width * 8 + 2).text_color(t.dim).child(String(no))))
           .child(this.codeLine(line.replace(/\t/g, "  "), opts.lang, opts.path, hl, opts.color));
       }));
@@ -648,13 +654,16 @@ export class Renderer {
   k_table(n) {
     const t = this.t;
     const cols = n.p.cols ?? [];
-    const cell = (c, v, head) => div().flex_1().min_w(0).px(8).py(5).when(c.align === "end", (el) => el.flex().justify_end())
-      .child(this.text(v ?? "", { size: 13, nowrap: true }).when(head, (el) => el.text_color(t.muted).font_semibold()));
+    // A cell is text, or an element (badge, button, meter, sparkline …) drawn as a node.
+    const cell = (c, v, head, key) => div().flex_1().min_w(0).px(8).py(5).when(c.align === "end", (el) => el.flex().justify_end())
+      .child(v && typeof v === "object" && !Array.isArray(v) && v.k
+        ? this.node(this.mount(n, v, `cell${key}-`))
+        : this.text(v ?? "", { size: 13, nowrap: true }).when(head, (el) => el.text_color(t.muted).font_semibold()));
     return v_flex().min_w(0).rounded(6).border_1().border_color(t.border).overflow_hidden()
       .child(h_flex().bg(t.raised ?? t.surface).children(cols.map((c) => cell(c, c.head ?? c.id, true))))
       .children((n.p.rows ?? []).map((r, i) => h_flex().id(`tr-${n.id}-${i}`).border_t(1).border_color(t.border)
         .when(!!n.p.selectable, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((e, cx) => this.e.emit({ ev: e.click_count >= 2 ? "activate" : "select", id: n.id, item: r.id })))
-        .children(cols.map((c) => cell(c, r.cells?.[c.id], false)))));
+        .children(cols.map((c) => cell(c, r.cells?.[c.id], false, `${i}.${c.id}`)))));
   }
 
   k_tree(n) {
