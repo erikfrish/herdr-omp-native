@@ -8,6 +8,18 @@ const TILDE = { insert: 2, delete: 3, pageup: 5, pagedown: 6 };
 const F_SS3 = { f1: "P", f2: "Q", f3: "R", f4: "S" };
 const F_TILDE = { f5: 15, f6: 17, f7: 18, f8: 19, f9: 20, f10: 21, f11: 23, f12: 24 };
 const CTRL_PUNCT = { "[": "\x1b", "\\": "\x1c", "]": "\x1d", "^": "\x1e", "_": "\x1f", "/": "\x1f", "@": "\x00", "2": "\x00", "6": "\x1e", "-": "\x1f" };
+/** ЙЦУКЕН letters → the QWERTY key they sit on (Ukrainian and Belarusian ones too): with
+ *  Ctrl or Alt held a terminal sends the key's Latin chord, whatever the layout types. */
+const CYRILLIC = Object.fromEntries([..."йцукенгшщзхъфывапролджэячсмитьбюё"].map((c, i) => [c, "qwertyuiop[]asdfghjkl;'zxcvbnm,.`"[i]])
+  .concat([["і", "s"], ["ї", "]"], ["є", "'"], ["ў", "o"], ["ґ", "`"]]));
+
+/** The key's name as chords see it: lower case, and on a Cyrillic layout with Ctrl or Alt
+ *  held, the QWERTY letter of the same key (Ctrl+С is Ctrl+C). */
+export function chordKey(e) {
+  const key = String(e.key ?? "").toLowerCase();
+  const m = e.modifiers ?? {};
+  return (m.control || m.alt) && key in CYRILLIC ? CYRILLIC[key] : key;
+}
 
 /** xterm modifier parameter: 1 + shift + 2·alt + 4·ctrl. */
 function modParam(m) {
@@ -21,7 +33,8 @@ function modParam(m) {
  */
 export function keyBytes(e, kitty = 0) {
   const m = e.modifiers ?? {};
-  const key = String(e.key ?? "").toLowerCase();
+  const key = chordKey(e);
+  const mapped = key !== String(e.key ?? "").toLowerCase();
   if (m.platform) return null; // Super/Cmd chords are the app's
   const mp = modParam(m);
   if (kitty & 1) {
@@ -59,6 +72,8 @@ export function keyBytes(e, kitty = 0) {
     return null;
   }
   const ch = e.key_char;
+  // Alt+letter on a Cyrillic layout is omp's Alt+P etc., not ESC and a Cyrillic letter.
+  if (m.alt && mapped) return alt + (m.shift ? key.toUpperCase() : key);
   if (typeof ch === "string" && ch.length > 0) return alt + ch;
   if (m.alt && key.length === 1) return alt + (m.shift ? key.toUpperCase() : key);
   return null;

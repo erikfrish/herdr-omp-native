@@ -159,6 +159,18 @@ describe("keyBytes with the kitty protocol (flag 1)", () => {
   });
 });
 
+describe("chords on a Cyrillic layout", () => {
+  const k = (key, mods = {}, key_char, kitty = 0) => keyBytes({ key, key_char, modifiers: { shift: false, control: false, alt: false, platform: false, ...mods } }, kitty);
+  test("Ctrl and Alt with a Cyrillic letter send the QWERTY key's chord; plain typing stays Cyrillic", () => {
+    expect(k("с", { control: true })).toBe("\x03");
+    expect(k("ц", { control: true })).toBe("\x17");
+    expect(k("з", { alt: true }, "з")).toBe("\x1bp");
+    expect(k("с", { control: true }, undefined, 1)).toBe("\x1b[99;5u");
+    expect(k("с", { control: true, shift: true })).toBeNull();
+    expect(k("с", {}, "с")).toBe("с");
+  });
+});
+
 import { highlightLine } from "../mod/omp-native/highlight.js";
 import { withPalette } from "../mod/omp-native/palette.js";
 

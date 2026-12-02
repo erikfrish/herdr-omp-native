@@ -16,7 +16,7 @@ import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, 
 import net from "net";
 import { show_fps_monitor, hide_fps_monitor, fps_monitor_visible } from "gpui-fps";
 import { TspDoc, plain } from "./doc.js";
-import { keyBytes, pasteBytes } from "./keys.js";
+import { chordKey, keyBytes, pasteBytes } from "./keys.js";
 import { parseAnsi } from "./ansi.js";
 import { Renderer, withPalette } from "./render.js";
 import { MOD, resolvePane, strayHosts, liveMap } from "./panes.js";
@@ -748,7 +748,7 @@ export default class OmpNative extends View {
       return;
     }
     const m = e.modifiers ?? {};
-    const key = String(e.key).toLowerCase();
+    const key = chordKey(e);
     if (this.edSel && this.editSelectionKey(e, cx)) return;
     // With text selected in the transcript, ctrl+c (and ctrl+shift+c) copies it, as in a GUI.
     if (m.control && !m.alt && key === "c" && this.liveSelection()) {
@@ -816,7 +816,7 @@ export default class OmpNative extends View {
       return false;
     }
     const m = e.modifiers ?? {};
-    const key = String(e.key).toLowerCase();
+    const key = chordKey(e);
     const replace = (s) => {
       this.emit(sf, { ev: "edit", id: sel.id, from: sel.from, to: sel.to, text: s, cursor: sel.from + s.length, len: text.length });
       this.edSel = null;
