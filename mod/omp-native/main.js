@@ -1032,7 +1032,8 @@ export default class OmpNative extends View {
       .on_mouse_down("left", (_e, cx) => { this.fh.focus(); this.claimPane(); if (this.menu) { this.menu = null; cx.notify(); } })
       // Where the pointer is, in this view's px: context menus open there.
       .on_mouse_move((e) => { const z = Number(settings().zoom) || 1; this.pointer = { x: e.local_position.x / z, y: e.local_position.y / z }; })
-      .on_size_change((size, cx) => { this.size = size; this.sendSize(); cx.notify(); })
+      // A new width refits pictures in retained entries: the timer redraws them all once.
+      .on_size_change((size, cx) => { if (this.size?.width !== size.width) this.themeKey = null; this.size = size; this.sendSize(); cx.notify(); })
       // Files dropped from outside go to omp as their paths, pasted as a terminal does
       // (omp attaches an image path it is given).
       .on_drop((e, cx) => {
