@@ -12,7 +12,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
+import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, terminals, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
 import net from "net";
 import { show_fps_monitor, hide_fps_monitor, fps_monitor_visible } from "gpui-fps";
 import { Buffer } from "buffer";
@@ -20,9 +20,21 @@ import { TspDoc, plain } from "./doc.js";
 import { keyBytes, pasteBytes } from "./keys.js";
 import { parseAnsi } from "./ansi.js";
 import { Renderer, withPalette } from "./render.js";
+import { MOD, resolvePane, strayHosts, liveMap } from "./panes.js";
 import { drawPicker, drawPrefs } from "./sheets.js";
 
-const MOD = "omp-native";
+/** Session id → pane id for every copy (localStorage is shared and kept across restarts). */
+const readPaneMap = () => {
+  try {
+    return JSON.parse(localStorage.getItem("panes") ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+};
+const writePaneMap = (map) => {
+  const text = JSON.stringify(map);
+  if (localStorage.getItem("panes") !== text) localStorage.setItem("panes", text);
+};
 const LOGO = `mods/${MOD}/logo.svg`;
 /** Top-level transcript entries drawn at once; older ones behind "Show earlier". */
 const WINDOW = 160;
@@ -174,9 +186,10 @@ export default class OmpNative extends View {
     const nerd = fonts().find((f) => /^Symbols Nerd Font/.test(f)) ?? fonts().find((f) => /Nerd Font Mono$/.test(f)) ?? fonts().find((f) => /Nerd Font/.test(f));
     this.nerd = nerd ?? null;
     if (checking()) return;
-    // A copy starts when its tab first shows: alone in the shown tab, the pane is this one.
-    const here = panes().filter((x) => x.mod === MOD && x.tab === focused()?.tab);
-    if (here.length === 1) this.pane = here[0].pane;
+    // Which pane shows this session is learned in the timer below (resolvePane) or when the
+    // view takes the keyboard (claimPane): a copy can start in a tab that isn't shown.
+    this.strays = {};
+    this.sweepTick = 0;
     // Tab and Shift+Tab move GPUI's focus before a key handler sees them; inside this
     // view they are omp's (completion, thinking level), so bind them to actions here.
     cx.bind_keys(TAB_KEYS.map(([keystroke, action]) => ({ keystroke, action, context: "OmpNative" })));
@@ -194,10 +207,13 @@ export default class OmpNative extends View {
     this.entryTick = 0;
     cx.timer.every(500, (cx) => {
       if (this.ticking) cx.notify();
+      if (!this.pane) this.findPane();
       if (this.adoptLater) {
         this.adoptLater = false;
+        this.nameTab();
         cx.spawn(async (cx) => this.adoptHost(cx));
       }
+      if (++this.sweepTick % 10 === 0) this.sweep();
       this.checkSeen(cx);
       // Running clocks inside entries; a theme switch redraws every entry once.
       const themeKey = JSON.stringify([theme().background, theme().foreground, theme().accent]);
@@ -508,10 +524,33 @@ export default class OmpNative extends View {
   claimPane() {
     const f = focused();
     const pane = f?.pane ? panes().find((p) => p.pane === f.pane && p.mod === MOD) : null;
-    if (pane && pane.pane !== this.pane) {
-      this.pane = pane.pane;
-      this.nameTab();
-      this.adoptLater = true;
+    if (pane && pane.pane !== this.pane) this.setPane(pane.pane);
+  }
+
+  /** Before the keyboard comes here: the stored entry, the host's tab, the tab being drawn
+   *  (`shownTab`, from render), or the one unclaimed pane. */
+  findPane(shownTab = null) {
+    const pane = resolvePane(this.id, panes(), terminals(), readPaneMap(), shownTab);
+    if (pane) this.setPane(pane);
+  }
+
+  /** Learned which pane is this copy's: kept for the other copies and the next start; the
+   *  timer names the tab and adopts the host (this can run inside render). */
+  setPane(pane) {
+    this.pane = pane;
+    writePaneMap({ ...readPaneMap(), [this.id]: pane });
+    this.adoptLater = true;
+  }
+
+  /** Ends hosts nothing shows any more: one whose pane was closed (it would sit raw in the
+   *  tab), or one in no tab whose session no pane holds. Every copy does it; ending one
+   *  twice is harmless. At quit nothing runs, so sessions go on. */
+  sweep() {
+    if (checking()) return;
+    const all = panes();
+    writePaneMap(liveMap(readPaneMap(), all));
+    for (const address of strayHosts(all, terminals().filter((t) => !String(t.address).includes("/")), readPaneMap(), this.strays, Date.now())) {
+      hc(["kill", address]).catch(() => {});
     }
   }
 
@@ -681,11 +720,9 @@ export default class OmpNative extends View {
 
   async close() {
     if (this.ptWindow) closeOverlay(this.ptWindow);
-    // The pane went: end the session (omp has saved it; reopening resumes it).
-    if (this.sock) {
-      await this.sock.write(`${JSON.stringify({ t: "kill" })}\n`).catch(() => {});
-      return;
-    }
+    // Nothing more: close() also runs when Herdr quits, and omp should go on like a
+    // terminal program does. A closed tab closes the host's terminal with it; a host left
+    // without its pane is ended by another copy's sweep().
   }
 
   // ─── input ───────────────────────────────────────────────────────────────
@@ -885,6 +922,8 @@ export default class OmpNative extends View {
 
   render_(cx) {
     this.checkSeen(cx);
+    // Drawing means its tab is on screen: the one free omp-native pane there is this copy's.
+    if (this.id && !this.pane && !checking()) this.findPane(focused()?.tab);
     const t = withPalette(theme(), this.ompTheme);
     if (this.launcher) return div();
     if (this.chooser) return this.chooserEl(t);

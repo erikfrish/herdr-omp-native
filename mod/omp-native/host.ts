@@ -550,6 +550,7 @@ function onClientLine(sock: Socket<ClientData>, line: string) {
     }
     case "kill":
       proc.kill("SIGTERM");
+      setTimeout(() => proc.kill("SIGKILL"), 3000).unref();
       return;
     // A prompt from another client (Herdline on a phone): omp's own atomic `send`, which keeps a
     // displaced draft for recall, to the live composer. With images, which only omp's paste
