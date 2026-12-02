@@ -1,0 +1,78 @@
+# omp (native) — a Herdr mod
+
+[omp](https://github.com/can1357/oh-my-pi)'s own interface in a Herdr tab instead of its
+terminal UI. omp speaks TSP (the protocol Stencil's Tern draws it with); this mod is a
+TSP terminal for Herdr: the transcript, tool cards, sub-agents, ask forms, pickers,
+settings sheets and the composer are drawn as native Herdr elements in your theme.
+
+![omp (native)](preview.png)
+
+## Install
+
+Clone this repository, then from its folder:
+
+```sh
+scripts/install.sh ~/.config/herdr-app
+herdr-app check ~/.config/herdr-app/mods/omp-native
+```
+
+Needs `bun` and `omp` (19.4 or later) on your PATH, in `~/.bun/bin`, or on your
+interactive shell's PATH.
+
+## Use
+
+- **Open a session:** the tab bar's **+ → OMP (native)**, or the command palette's
+  **omp (native): new session**, or `herdr-app do mod.open '{"name":"omp-native"}'`. It
+  opens in the focused terminal's folder; if that folder has omp sessions, you choose a
+  new one or one of the five most recent (↑↓, Enter).
+- **A session for a given folder:**
+  `herdr-app do tab.new --name omp --mod omp-native --props '{"id":"work1","cwd":"/path"}'`
+  (`"args": [...]` in props adds omp arguments).
+- **Keys:** Enter sends, Shift+Enter is a new line, Esc stops, Alt+P models, Tab
+  completes, Shift+Tab the thinking level, `/` commands, Ctrl+V pastes an image or text
+  (Ctrl+Shift+V text only), Ctrl+C copies a transcript selection, Ctrl+Z undoes in the
+  composer, Ctrl+G edits the prompt in `$EDITOR`. Ctrl and Alt chords work on Cyrillic
+  layouts too.
+- **Mouse:** click in the composer to place the caret, drag to select, double-click a word;
+  right-click a turn for its menu; drag an ask card right, left or up to answer it; drop
+  files to paste their paths.
+- **Agents list:** each session is an agent in Herdr's list with its status, and the
+  `omp.ctx` / `omp.model` labels on its terminal give its context fill and model.
+- `omp-native.focus` and `omp-native.restart` are mod commands you can bind in
+  `keys.json`.
+
+## How it runs
+
+A small host process (`host.ts` under bun) runs omp on a pty, speaks TSP with it, and
+serves the view over a local socket with a token. The host's terminal sits in the
+session's tab under the view (zoomed over it), so Herdr shows omp's status.
+
+- Quitting Herdr leaves the session running, as a terminal program would; the view
+  reconnects when Herdr starts again. Closing the tab ends it; the session is saved by
+  omp and can be continued from the next tab in that folder.
+- State lives in `~/.config/herdr-app/data/omp-native/`: one state file per session
+  (port and token, readable only by you), the session file to resume, and the images omp
+  sent (`blobs/`, pruned after 30 days unused).
+
+## What it runs
+
+- `bun` with `host.ts`, which runs `omp` in your session's folder.
+- `hc` (Herdr's core CLI) to start the host terminal, label it and add it to the tab.
+- `ps` to check that a saved host is still this session's.
+- `sh -c 'command -v …'`, and if that fails your `$SHELL -ic`, once, to find bun and omp.
+
+No network access of its own; omp does what omp does.
+
+## Not supported
+
+- Tern-only parts of omp: the browser tool's picture-in-picture block and Tern plugin
+  blocks (omp's browser opens its own window with `browser.headless: false`), program
+  stylesheets.
+- IME composition (CJK input): Herdr gives mods no input-method handler.
+
+## Development
+
+`bun test tests`, `bunx tsc --noEmit -p .`, `scripts/install.sh [app home]`.
+`scripts/drive.ts <state.json> type:… key:enter sleep:… dump:<id>` drives a running host
+and prints its document; `scripts/fake-picker.ts` draws an agent hub for layout checks;
+`scripts/xlab` and `scripts/xin` drive a Herdr window on a hidden Xwayland with real input.
