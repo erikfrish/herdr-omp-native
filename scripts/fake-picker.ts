@@ -3,12 +3,14 @@
 // details, fact columns), to look at how the view lays it out:
 //   bun mod/omp-native/host.ts --state <state.json> --blobs <dir> -- bun scripts/fake-picker.ts
 // then open a tab with props {"id": <state name>} so the view adopts that host.
+// FAKE_LAYOUT=tree or timeline nests the items (depths 0, 1, 2).
+const layout = process.env.FAKE_LAYOUT ?? "rows";
 const out = (s: string) => process.stdout.write(s);
 process.stdin.setRawMode?.(true);
 out('\x1b_tsp;q;{"q":"hello","v":[1],"app":"fake-picker"}\x1b\\\x1b[c');
 const task = "# Target host.ts, wire.ts, doc.js (and how main.js connects to the host: state file, token, reconnect, `hc run` spawn args). # Focus - Security of the local TCP server";
-const item = (id: string, model: string, detail: string, cost: string, tok: number) => ({
-  id, label: id, mono: true, dot: "warning", detail,
+const item = (id: string, model: string, detail: string, cost: string, tok: number, depth = 0) => ({
+  id, label: id, mono: true, dot: "warning", detail, ...(layout === "rows" ? {} : { depth }),
   chips: [{ text: model, dot: "accent" }],
   badges: [{ text: "SLOW", title: "Model role" }],
   facts: { cost, time: "33s", req: 4, tools: 6, tok, ctx: 0.03 },
@@ -18,7 +20,7 @@ const picker = {
   id: "hub", k: "picker",
   c: [{ id: "pv", k: "text", p: { text: `reviewer — running\nTask ${task} ${task}`, wrap: "word" } }],
   p: {
-    title: "Agents", noun: "agents", layout: "rows", preview: "side", size: "lg", placeholder: "Filter agents…",
+    title: "Agents", noun: "agents", layout, preview: "side", size: "lg", placeholder: "Filter agents…",
     columns: [
       { id: "cost", head: "Cost", format: "price", priority: 6 },
       { id: "time", head: "Time", format: "elapsed", priority: 5 },
@@ -28,9 +30,9 @@ const picker = {
       { id: "ctx", head: "Ctx", format: "bar", priority: 4 },
     ],
     items: [
-      item("reviewer", "dia-proxy/claude-opus-5-5", task, "$0.182", 31000),
-      item("reviewer-security", "dia-proxy/claude-opus-5-5", "Check the socket token and blob paths", "$0.218", 38000),
-      item("a", "gpt", "short", "$0.01", 900),
+      item("reviewer", "dia-proxy/claude-opus-5-5", task, "$0.182", 31000, 0),
+      item("reviewer-security", "dia-proxy/claude-opus-5-5", "Check the socket token and blob paths", "$0.218", 38000, 1),
+      item("a", "gpt", "short", "$0.01", 900, 2),
     ],
     selected: "reviewer", total: 3, state: "ready",
     actions: [{ id: "open", label: "Open transcript", keys: ["enter"], primary: true }, { id: "close", label: "Close", keys: ["escape"], end: true }],

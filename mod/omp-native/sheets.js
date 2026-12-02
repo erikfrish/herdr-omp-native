@@ -115,8 +115,19 @@ export function drawPicker(n, R, env) {
       .child(div().flex_1())
       .children(cols.map((c) => div().flex_none().w(colW(c)).flex().justify_end().child(String(c.head ?? ""))))
     : null;
-  // Tree and timeline pickers indent items by their depth.
-  const nested = p.layout === "tree" || p.layout === "timeline";
+  // Tree pickers draw a guide per depth level before an item; timeline pickers a rail with
+  // a dot at the item's own level (items carry `depth`).
+  const tree = p.layout === "tree";
+  const timeline = p.layout === "timeline";
+  const rail = (dot, key) => div().id(key).flex_none().w(14).h(cards ? CARD_ROW : ROW).relative().flex().justify_center()
+    .child(div().w(1).h_full().bg(t.border))
+    .when(dot, (el) => el.child(div().absolute().top((cards ? CARD_ROW : ROW) / 2 - 4).w(8).h(8).rounded(4).border_1().border_color(t.dim).bg(t.popover ?? t.surface)));
+  const guides = (it) => {
+    const depth = Math.max(0, Math.floor(it.depth ?? 0));
+    if (tree) return Array.from({ length: depth }, (_v, k) => rail(false, `g${k}`));
+    if (timeline) return [...Array.from({ length: depth }, (_v, k) => rail(false, `g${k}`)), rail(true, "gd")];
+    return [];
+  };
   const row = (r, i) => {
     if (r.group) {
       return h_flex().id(`pg-${i}`).h(GROUP_ROW).items_end().px(12).pb(4).gap(6).text_size(11.5).text_color(t.dim)
@@ -127,7 +138,7 @@ export function drawPicker(n, R, env) {
     const sel = it.id === p.selected;
     const off = !!it.disabled;
     return h_flex().id(`pi-${it.id}`).h(cards ? CARD_ROW : ROW).mx(6).px(8).gap(10).items_center().rounded(7).min_w(0)
-      .when(nested && (it.depth ?? 0) > 0, (el) => el.pl(8 + it.depth * 14))
+      .when(tree || timeline, (el) => el.gap(6).children(guides(it)))
       .when(sel, (el) => el.bg(t.selected ?? t.hover))
       .when(!off, (el) => el.cursor_pointer().hover((s) => s.bg(sel ? t.selected ?? t.hover : t.hover)))
       .when(off, (el) => el.opacity(0.45))
