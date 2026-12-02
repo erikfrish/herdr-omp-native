@@ -12,7 +12,7 @@ import { v_flex, h_flex, TextView, HoverCard } from "gpui-base";
 import { ansiOf, parseAnsi } from "./ansi.js";
 import { plain } from "./doc.js";
 import { highlightLine } from "./highlight.js";
-import { withPalette, mix } from "./palette.js";
+import { withPalette, mix, contrast } from "./palette.js";
 import { swipeWay } from "./swipe.js";
 
 export { withPalette };
@@ -50,7 +50,7 @@ const EFFORT = { off: "○", minimal: "◔", low: "◔", medium: "◑", high: "�
 // Icon names omp uses → a glyph every UI font has.
 const ICONS = {
   copy: "⧉", edit: "✎", refresh: "↻", rewind: "↺", branch: "⑂", chev: "⌄", "chev-down": "⌄", "chev-right": "›", "chev-up": "⌃",
-  lightbulb: "✦", model: "◇", cpu: "◇", swap: "⇄", rocket: "➚", advisor: "◎", agents: "⚇", wave: "∿", plan: "☰",
+  lightbulb: "✦", model: "◇", cpu: "◇", swap: "⇄", rocket: "➚", advisor: "◎", agents: "⚇", wave: "∿", plan: "☰", history: "↺",
   loop: "↻", fast: "»", extension: "⬡", todo: "☑", cart: "⊞", sparkles: "✦", list: "☰", search: "⌕", close: "✕", x: "✕",
   check: "✓", "check-circle": "✓", warning: "⚠", alert: "⚠", error: "✕", info: "ⓘ", folder: "▸", file: "▤", gear: "⚙",
   settings: "⚙", key: "⚿", lock: "⚿", user: "◉", clock: "◷", time: "◷", play: "▶", stop: "■", pause: "❚❚", trash: "⌫",
@@ -191,10 +191,11 @@ export class Renderer {
     return div().flex_none().text_size(size).text_color(color ?? this.t.muted).child(g);
   }
 
-  keycaps(keys, size = 11) {
+  keycaps(keys, size = 11, color = null) {
+    // `color`: on a filled (accent) button the caps take its text colour; muted would vanish.
     return h_flex().flex_none().gap(3).children((keys ?? []).map((k, i) => div().id(`kc-${i}`).flex_none().px(5).h(size + 7)
-      .flex().items_center().rounded(4).border_1().border_color(this.t.border).text_size(size).font_family(this.e.mono)
-      .text_color(this.t.muted).child(KEYCAP[String(k).toLowerCase()] ?? String(k))));
+      .flex().items_center().rounded(4).border_1().border_color(color ? mix(color, this.t.accent, 0.5) : this.t.border).text_size(size).font_family(this.e.mono)
+      .text_color(color ?? this.t.muted).child(KEYCAP[String(k).toLowerCase()] ?? String(k))));
   }
 
   // ─── events ──────────────────────────────────────────────────────────────
@@ -388,10 +389,16 @@ export class Renderer {
 
   k_row(n) {
     const role = n.p.role ?? "";
-    if (role === "omp.usage.turn") {
+    if (role === "omp.usage.turn" || role === "omp.turn.usage") {
       // One dim mono row under each response; the rate in the secondary text colour.
-      return this.act(n, h_flex().id(`ut-${n.id}`).gap(0).items_baseline().font_family(this.e.mono).text_size(11).text_color(this.t.dim)
+      return this.act(n, h_flex().id(`ut-${n.id}`).gap(role === "omp.turn.usage" ? 5 : 0).items_baseline().font_family(this.e.mono).text_size(11).text_color(this.t.dim)
         .children(n.c.map((c) => (c.k === "text" ? this.text(c.p.spans ?? c.p.text ?? "", { size: 11, nowrap: true }).text_color(this.t.dim) : this.node(c).text_color(this.t.secondary)))));
+    }
+    if (role === "omp.recap") {
+      // omp's "while you were away" recap: an aside under the answer, not part of it.
+      return this.act(n, h_flex().id(`rc-${n.id}`).gap(8).items_start().text_size(13).text_color(this.t.muted)
+        .when(n.p.title != null, (el) => el.tooltip(String(n.p.title)))
+        .children(n.c.map((c) => (c.k === "text" ? div().flex_1().min_w(0).child(this.text(c.p.spans ?? c.p.text ?? "", { size: 13 }).text_color(this.t.muted)) : this.node(c)))));
     }
     if (role === "omp.composer.model") {
       return this.act(n, h_flex().id(`m-${n.id}`).flex_none().gap(6).items_center().h(28).px(10).rounded(14).border_1().border_color(this.t.border)
@@ -596,6 +603,9 @@ export class Renderer {
         .children(runs.map((r, j) => {
           const s = r.style;
           let fg = this.ansiColor(s.fg, base ?? t.foreground);
+          // omp bakes 24-bit colours for the appearance it started in (grey output for a dark
+          // pane); after a switch to a light theme they would fade into the background.
+          if (s.fg?.hex && !s.bg && !s.inverse && contrast(fg, t.background) < 2.5) fg = t.muted;
           let bg = this.ansiColor(s.bg, null);
           if (s.inverse) [fg, bg] = [bg ?? t.background, fg];
           let el = div().id(`r${j}`).flex_none().text_color(fg).child(r.text.replace(/ /g, "\u00a0"));
@@ -1005,7 +1015,7 @@ export class Renderer {
       .when(!!p.busy, (e) => e.child(div().text_color(t.muted).frames(SPIN.orbit, 90)))
       .when(!!p.icon && !p.busy, (e) => e.child(this.icon(p.icon, null, 13)))
       .when(!!label, (e) => e.child(label))
-      .when(!!p.keys?.length, (e) => e.child(this.keycaps(p.keys, 10).opacity(0.8)));
+      .when(!!p.keys?.length, (e) => e.child(this.keycaps(p.keys, 10, primary ? t.accent_foreground : null).opacity(0.8)));
     if (typeof p.disabled === "string") el = el.tooltip(p.disabled);
     if (disabled) return el;
     return this.act(n, el, { click: (cx, e) => this.run(n, p.actions?.click ?? "click", e, cx) });
@@ -1202,7 +1212,7 @@ export class Renderer {
       const all = done === items.length;
       return this.act(n, h_flex().id(`hud-${n.id}`).flex_none().gap(6).items_center().px(10).h(26).rounded(13).text_size(12.5)
         .cursor_pointer().hover((s) => s.bg(t.hover))
-        .child(div().text_color(all ? this.tone("success") : t.accent).child(all ? "○" : "◐"))
+        .child(div().text_color(all ? this.tone("success") : t.accent).child(all ? "✓" : "◐"))
         .child(div().text_color(t.muted).max_w(320).truncate().child(all ? "All done" : plain(active?.text ?? "Todo")))
         .child(div().font_family(this.e.mono).text_size(11.5).text_color(t.dim).child(`${done}/${items.length}`)),
         { click: () => this.e.emit({ ev: "activate", id: n.id, item: "hud" }) });
@@ -1216,7 +1226,7 @@ export class Renderer {
         const folded = f ? f.value : !!ph.collapsed;
         return v_flex().gap(3).min_w(0)
           .child(h_flex().id(`phh-${ph.id}`).gap(8).items_center().cursor_pointer().on_click((_e, cx) => this.e.toggle(key, !folded, undefined, cx))
-            .child(div().text_size(13).text_color(pd === ph.items?.length ? this.tone("success") : t.accent).child(pd === ph.items?.length ? "○" : "◐"))
+            .child(div().text_size(13).text_color(pd === ph.items?.length ? this.tone("success") : t.accent).child(pd === ph.items?.length ? "✓" : "◐"))
             .child(div().flex_1().min_w(0).child(this.text(ph.title, { size: 13.5 }).text_color(t.muted)))
             .child(div().font_family(this.e.mono).text_size(11.5).text_color(t.dim).child(`${pd}/${ph.items?.length ?? 0}`)))
           .when(!folded, (el) => el.children((ph.items ?? []).map((it) => {

@@ -644,12 +644,21 @@ export default class OmpNative extends View {
     }
   }
 
-  /** The focus is on the host's terminal pane: put it back on this view's pane. */
+  /** The focus is on the host's terminal pane: put it back on this view's pane. And when
+   *  Herdr moves the focus onto this pane (a new tab, a tab switch, the launcher closing),
+   *  the keyboard follows: Herdr focuses the pane, not the view inside it. Only on that
+   *  change, so a palette or dialog opened over the pane keeps its keys. */
   reclaimFocus() {
-    if (checking() || !this.pane || !this.hostTerminal) return;
+    if (checking() || !this.pane) return;
     const f = focused();
-    if (!f?.pane || f.pane === this.pane) return;
-    if (!panes().some((p) => p.pane === f.pane && p.terminal === this.hostTerminal)) return;
+    const was = this.focusedPane;
+    this.focusedPane = f?.pane ?? null;
+    if (!f?.pane) return;
+    if (f.pane === this.pane) {
+      if (was !== this.pane && !this.fh.is_focused()) this.fh.focus();
+      return;
+    }
+    if (!this.hostTerminal || !panes().some((p) => p.pane === f.pane && p.terminal === this.hostTerminal)) return;
     run("pane.focus", { pane: this.pane });
     this.fh.focus();
   }
@@ -1065,7 +1074,10 @@ export default class OmpNative extends View {
     // Toasts float above the dock rather than flow with the transcript; a `ttl` ends them.
     const toasts = (main?.c ?? []).filter((c) => c.k === "toast" && !c.p.hidden && !(c.p.ttl && env.now - c.seen > c.p.ttl));
     if (toasts.some((c) => c.p.ttl)) env.ticking = true;
-    const items = (main?.c ?? []).filter((c) => !c.p.hidden && c.k !== "toast");
+    // An assistant turn whose only content was thinking or tool calls (shown as their own
+    // entries) arrives as an empty column: drawn, each would add one more 20 px gap.
+    const empty = (c) => (c.k === "col" || c.k === "row") && !c.c.some((k) => !k.p.hidden);
+    const items = (main?.c ?? []).filter((c) => !c.p.hidden && c.k !== "toast" && !empty(c));
     const from = Math.max(0, items.length - this.windowSize);
     const shown = items.slice(from);
     const center = (el, key) => h_flex().id(key).w_full().justify_center().px(16).child(v_flex().w_full().max_w(COLUMN).min_w(0).child(el));

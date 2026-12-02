@@ -42,6 +42,17 @@ export function mix(a, b, k) {
   return hex(x.map((v, i) => v * k + y[i] * (1 - k)));
 }
 
+/** WCAG contrast ratio of two colours (1..21). */
+export function contrast(a, b) {
+  const lin = (v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  const rel = (c) => {
+    const v = rgb(c);
+    return v ? 0.2126 * lin(v[0]) + 0.7152 * lin(v[1]) + 0.0722 * lin(v[2]) : 0;
+  };
+  const [x, y] = [rel(a), rel(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+
 /** Used when no omp theme is known. */
 const FALLBACK = {
   dark: { accent: "#5a8cff", success: "#3ecf8e", warning: "#f5a524", error: "#ff6166", info: "#35c7e6", violet: "#b89cff", number: "#f5b54a" },
