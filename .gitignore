@@ -1,2 +1,5 @@
 node_modules/
 *.log
+# Written by Herdr into every mod folder it loads (types for editors)
+mod/omp-native/gpui-kit.d.ts
+mod/omp-native/jsconfig.json

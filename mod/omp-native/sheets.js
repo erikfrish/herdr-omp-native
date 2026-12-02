@@ -111,15 +111,21 @@ export function drawPicker(n, R, env) {
       .when(!!it.dot, (el) => el.child(div().flex_none().w(7).h(7).rounded(4).bg(R.tone(it.dot))))
       .when(!!it.mark, (el) => el.child(mark(R, it.mark, cards ? 26 : 20)))
       .when(!it.mark && !!it.icon, (el) => el.child(R.icon(it.icon, t.muted)))
-      .child(v_flex().flex_1().min_w(0).gap(1)
+      // The label keeps its width (chips and badges after it clip at the column's edge);
+      // an inline detail takes what is left and clips, so a long task summary never runs
+      // over the label or the fact columns.
+      .child(v_flex().min_w(0).overflow_hidden().gap(1)
+        .when(cards || it.detail == null, (el) => el.flex_1())
+        .when(!cards && it.detail != null, (el) => el.flex_shrink(1).max_w("60%"))
         .child(h_flex().gap(6).items_center().min_w(0)
-          .child(div().flex_shrink(1).min_w(0).overflow_hidden().child(hl(R, it.label, p.hits?.[it.id] ?? it.hits, 13.5, it.mono)))
+          .child(div().flex_none().child(hl(R, it.label, p.hits?.[it.id] ?? it.hits, 13.5, it.mono)))
           .children((it.chips ?? []).map((c, ci) => div().id(`chip${ci}`).flex_none().px(6).h(17).rounded(9).text_size(10.5).flex().items_center()
             .border_1().border_color(c.on ? t.accent : t.border).text_color(c.on ? t.accent : t.dim).child(c.text)))
           .children((it.badges ?? []).map((b, bi) => R.k_badge({ id: `${it.id}-b${bi}`, p: { text: b.text, tone: b.tone, title: b.title } })))
           .when(current.has(it.id), (el) => el.child(div().flex_none().text_size(11).text_color(R.tone("success")).child("● current"))))
         .when(it.detail != null && cards, (el) => el.child(R.text(it.detail, { size: 12, nowrap: true }).text_color(t.muted))))
-      .when(it.detail != null && !cards, (el) => el.child(div().flex_none().max_w("40%").child(R.text(it.detail, { size: 12, nowrap: true }).text_color(t.dim))))
+      .when(it.detail != null && !cards, (el) => el.child(div().flex_1().min_w(0).overflow_hidden()
+        .child(R.text(it.detail, { size: 12, nowrap: true }).text_color(t.dim))))
       .children(cols.map((c) => fact(c, it.facts?.[c.id])))
       .when(!off, (el) => el.on_click((e, cx) => { cx.stop_propagation(); emit({ ev: e.click_count >= 2 ? "activate" : "select", id: n.id, item: it.id }); }));
   };

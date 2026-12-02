@@ -214,6 +214,10 @@ export default class OmpNative extends View {
       }
       for (const [id, e] of this.entries) if (all || e.ticking) e.entity.set_props({ key: `${this.id}:${id}`, rev: e.rev, tick: this.entryTick });
     });
+    // Herdr focuses the host's terminal when its agent is picked (Agents list, agent.next,
+    // a notification): that pane sits under this one and shows raw host output. Hand the
+    // focus straight back to the session view.
+    cx.timer.every(100, () => this.reclaimFocus());
     cx.spawn(async (cx) => this.connect(cx));
   }
 
@@ -542,6 +546,16 @@ export default class OmpNative extends View {
       console.warn("omp-native: could not add the host to the tab", String(e));
     }
     this.adopting = false;
+  }
+
+  /** The focus is on the host's terminal pane: put it back on this view's pane. */
+  reclaimFocus() {
+    if (checking() || !this.pane || !this.hostTerminal) return;
+    const f = focused();
+    if (!f?.pane || f.pane === this.pane) return;
+    if (!panes().some((p) => p.pane === f.pane && p.terminal === this.hostTerminal)) return;
+    run("pane.focus", { pane: this.pane });
+    this.fh.focus();
   }
 
   /** The person has this pane's tab on screen in the focused window. */
