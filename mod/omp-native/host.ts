@@ -24,7 +24,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import { TspDoc } from "./doc.js";
 import { contextLabels } from "./ctx.js";
-import { isSessionFile, sessionOf } from "./sessions.js";
+import { isSessionFile, sessionDirs, sessionOf } from "./sessions.js";
 import type { Socket } from "bun";
 import { type OutMsg, OutputParser } from "./wire.ts";
 
@@ -371,7 +371,8 @@ function onTsp(verb: string, params: Record<string, string>, body: string) {
   record("out", { verb, body: value });
   switch (verb) {
     case "q":
-      if (value.q === "hello") {
+      // Only for a protocol version both speak; silence leaves the program a plain terminal.
+      if (value.q === "hello" && (!Array.isArray(value.v) || value.v.includes(1))) {
         reply({
           r: "hello", v: 1, term: "herdr-omp-native", ver: "0.1.0", kinds: KINDS, features: FEATURES,
           apc: 65536, credits: 4, cols, cell: { w: 8, h: 17 }, dark: true, reduceMotion: false, hour12: false,
@@ -686,50 +687,57 @@ console.log("It sits under that pane so Herdr can show omp's status; closing it 
 
 /** omp's session file: the .jsonl directly in a cwd folder of ~/.omp/agent/sessions/ that
  *  omp holds open (Linux /proc; it follows /resume and /new inside omp; its subagents'
- *  transcripts one folder deeper are not it), else the newest one created since we
- *  started for our cwd. */
+ *  transcripts one folder deeper are not it). Without /proc (macOS): while none is known
+ *  yet, the newest one created since we started in this cwd's folders. */
 function findSession(): string | null {
   const root = sessionsRoot;
-  const pids = [String(proc.pid)];
-  try {
-    for (const d of fs.readdirSync("/proc")) {
-      if (!/^\d+$/.test(d)) continue;
-      const stat = fs.readFileSync(`/proc/${d}/stat`, "utf8");
-      const ppid = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1];
-      if (ppid === String(proc.pid)) pids.push(d);
-    }
-  } catch {}
-  for (const pid of pids) {
+  if (fs.existsSync("/proc/self/fd")) {
+    const pids = [String(proc.pid)];
     try {
-      for (const fd of fs.readdirSync(`/proc/${pid}/fd`)) {
-        const target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
-        if (isSessionFile(root, target)) return target;
+      for (const d of fs.readdirSync("/proc")) {
+        if (!/^\d+$/.test(d)) continue;
+        const stat = fs.readFileSync(`/proc/${d}/stat`, "utf8");
+        const ppid = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1];
+        if (ppid === String(proc.pid)) pids.push(d);
       }
     } catch {}
-  }
-  let best: { f: string; m: number } | null = null;
-  try {
-    for (const d of fs.readdirSync(root)) {
-      const dir = path.join(root, d);
-      let names: string[];
+    for (const pid of pids) {
       try {
-        names = fs.readdirSync(dir);
-      } catch {
-        continue;
-      }
-      for (const n of names) {
-        if (!n.endsWith(".jsonl")) continue;
-        const f = path.join(dir, n);
+        for (const fd of fs.readdirSync(`/proc/${pid}/fd`)) {
+          const target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
+          if (isSessionFile(root, target)) return target;
+        }
+      } catch {}
+    }
+    // Between writes omp may hold none open: keep the one we know.
+    return null;
+  }
+  if (session) return null;
+  let best: { f: string; m: number } | null = null;
+  const head = Buffer.alloc(4096);
+  for (const dir of sessionDirs(root, process.cwd(), ompHome)) {
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const n of names) {
+      if (!n.endsWith(".jsonl")) continue;
+      const f = path.join(dir, n);
+      try {
         const st = fs.statSync(f);
         // Ours: created after omp started (another omp in this folder may be writing its own).
         if (st.birthtimeMs < started - 2000) continue;
         // The session header (after a title line) names its cwd.
-        const head = fs.readFileSync(f, "utf8").slice(0, 4000);
-        if (!head.includes(`"cwd":${JSON.stringify(process.cwd())}`)) continue;
+        const fd = fs.openSync(f, "r");
+        const len = fs.readSync(fd, head, 0, head.length, 0);
+        fs.closeSync(fd);
+        if (!head.toString("utf8", 0, len).includes(`"cwd":${JSON.stringify(process.cwd())}`)) continue;
         if (!best || st.mtimeMs > best.m) best = { f, m: st.mtimeMs };
-      }
+      } catch {}
     }
-  } catch {}
+  }
   return best?.f ?? null;
 }
 

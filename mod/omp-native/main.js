@@ -22,6 +22,7 @@ import { Renderer, withPalette } from "./render.js";
 import { MOD, resolvePane, strayHosts, liveMap } from "./panes.js";
 import { drawPicker, drawPrefs } from "./sheets.js";
 import { Lines } from "./lines.js";
+import { sessionDirs } from "./sessions.js";
 
 /** Session id → pane id for every copy (localStorage is shared and kept across restarts). */
 const readPaneMap = () => {
@@ -51,21 +52,11 @@ function openSession(cwd, resume) {
   run("tab.new", { name: "omp", mod: MOD, props: { id: Date.now().toString(36), cwd, ...(resume ? { resume } : {}) } });
 }
 
-/** omp's folders for a cwd's sessions: the path below home (or from /) with "/" as "-". */
-function sessionDirs(cwd, h) {
-  const abs = cwd.replace(/\/+$/, "") || "/";
-  const out = [];
-  if (abs === h) out.push("-");
-  else if (abs.startsWith(`${h}/`)) out.push(`-${abs.slice(h.length + 1).replace(/\//g, "-")}`);
-  out.push(abs.replace(/\//g, "-"));
-  return out.map((d) => `${h}/.omp/agent/sessions/${d}`);
-}
-
 /** This folder's five newest omp sessions: { path, title, at }. Read through the shell:
  *  omp's home may differ from the app's (the lab sets OMP_NATIVE_HOME). */
 async function recentSessions(cwd) {
   const h = (await exec("sh", ["-c", 'printf %s "${OMP_NATIVE_HOME:-$HOME}"'])).stdout.replace(/\/+$/, "");
-  for (const dir of sessionDirs(cwd, h)) {
+  for (const dir of sessionDirs(`${h}/.omp/agent/sessions`, cwd, h)) {
     const ls = await exec("sh", ["-c", 'ls -1 "$1" 2>/dev/null | grep "\\.jsonl$" | sort -r | head -5', "sh", dir]).catch(() => null);
     const files = (ls?.stdout ?? "").split("\n").filter(Boolean);
     const out = [];

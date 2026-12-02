@@ -18,3 +18,16 @@ export function sessionOf(root, file) {
   const rest = file.slice(base.length + 1).split("/");
   return rest.length === 3 && rest.every((s) => s.length > 0) ? `${base}/${rest[0]}/${rest[1]}.jsonl` : file;
 }
+
+/** omp's folders under `root` for a cwd's sessions: the path below home (or from /) with
+ *  "/" as "-". */
+export function sessionDirs(root, cwd, home) {
+  const base = root.replace(/\/+$/, "");
+  const abs = cwd.replace(/\/+$/, "") || "/";
+  const h = home.replace(/\/+$/, "");
+  const out = [];
+  if (abs === h) out.push("-");
+  else if (abs.startsWith(`${h}/`)) out.push(`-${abs.slice(h.length + 1).replace(/\//g, "-")}`);
+  out.push(abs.replace(/\//g, "-"));
+  return out.map((d) => `${base}/${d}`);
+}

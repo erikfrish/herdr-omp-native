@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isSessionFile, sessionOf } from "../mod/omp-native/sessions.js";
+import { isSessionFile, sessionDirs, sessionOf } from "../mod/omp-native/sessions.js";
 
 const root = "/h/.omp/agent/sessions";
 
@@ -20,4 +20,10 @@ test("resuming a saved subagent transcript continues its session instead", () =>
   expect(sessionOf(root, `${root}/-tmp/2026-12-02T16-58_01a2/HostProtocolReview.jsonl`)).toBe(`${root}/-tmp/2026-12-02T16-58_01a2.jsonl`);
   expect(sessionOf(root, `${root}/-tmp/2026-12-02T16-58_01a2.jsonl`)).toBe(`${root}/-tmp/2026-12-02T16-58_01a2.jsonl`);
   expect(sessionOf(root, "/elsewhere/a/b/c.jsonl")).toBe("/elsewhere/a/b/c.jsonl");
+});
+
+test("a cwd's session folders: below home as -<path>, and from /", () => {
+  expect(sessionDirs(root, "/h/Developer/x/", "/h")).toEqual([`${root}/-Developer-x`, `${root}/-h-Developer-x`]);
+  expect(sessionDirs(root, "/h", "/h")).toEqual([`${root}/-`, `${root}/-h`]);
+  expect(sessionDirs(root, "/tmp", "/h")).toEqual([`${root}/-tmp`]);
 });
