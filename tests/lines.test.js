@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Lines } from "../mod/omp-native/lines.js";
+import { Lines } from "../mods/omp-native/lines.js";
 
 const enc = (s) => new TextEncoder().encode(s);
 

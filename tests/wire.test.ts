@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { OutputParser, STRING_MAX } from "../mod/omp-native/wire.ts";
+import { OutputParser, STRING_MAX } from "../mods/omp-native/wire.ts";
 
 const texts = (msgs: { type: string; text?: string }[]) => msgs.filter((m) => m.type === "text").map((m) => m.text).join("");
 

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { TspDoc } from "../mod/omp-native/doc.js";
-import { contextLabels, parseTokens } from "../mod/omp-native/ctx.js";
+import { TspDoc } from "../mods/omp-native/doc.js";
+import { contextLabels, parseTokens } from "../mods/omp-native/ctx.js";
 
 // Node shapes as omp 19 sends them (its frames as the host logs them with --record).
 const composer = (meter) => [

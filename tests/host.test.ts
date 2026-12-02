@@ -2,11 +2,11 @@ import { afterAll, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { TspDoc } from "../mod/omp-native/doc.js";
+import { TspDoc } from "../mods/omp-native/doc.js";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-native-test-"));
 const state = path.join(dir, "state.json");
-const host = Bun.spawn(["bun", path.join(import.meta.dir, "../mod/omp-native/host.ts"), "--state", state, "--blobs", path.join(dir, "blobs"), "--", "bun", path.join(import.meta.dir, "fake-tsp.ts")], {
+const host = Bun.spawn(["bun", path.join(import.meta.dir, "../mods/omp-native/host.ts"), "--state", state, "--blobs", path.join(dir, "blobs"), "--", "bun", path.join(import.meta.dir, "fake-tsp.ts")], {
   stdout: "ignore",
   stderr: "inherit",
 });

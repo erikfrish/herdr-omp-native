@@ -451,13 +451,18 @@ export class Renderer {
     const collapsible = n.p.collapsible !== false && (n.p.collapsible || n.p.head != null);
     const collapsed = this.collapsed(n);
     const thinking = String(n.p.role ?? "").includes("thinking");
+    // A head that names a child node draws that node (omp's thinking "Thought for 4s"),
+    // not the id; the body is the other children.
+    const headNode = typeof n.p.head === "string" ? n.c.find((c) => c.id === n.p.head) : null;
     const head = h_flex().id(`sh-${n.id}`).gap(6).items_center().text_size(13).text_color(thinking ? t.muted : t.foreground)
       .when(collapsible, (h) => h.cursor_pointer().child(div().w(10).text_size(11).text_color(t.dim).child(collapsed ? "›" : "⌄")))
-      .when(n.p.head != null, (h) => h.child(this.text(n.p.head ?? "", { size: 13 })))
-      .when(n.p.took != null, (h) => h.child(div().text_size(11.5).font_family(this.e.mono).text_color(t.dim).child(dur(n.p.took))));
+      .when(!!headNode, (h) => h.child(this.node(headNode)))
+      .when(!headNode && n.p.head != null, (h) => h.child(this.text(n.p.head ?? "", { size: 13 })))
+      .when(n.p.took != null && !headNode, (h) => h.child(div().text_size(11.5).font_family(this.e.mono).text_color(t.dim).child(dur(n.p.took))));
+    const body = n.c.filter((c) => c !== headNode && !c.p.hidden).map((c) => this.node(c));
     return v_flex().gap(4).min_w(0)
       .child(collapsible ? this.act(n, head, { click: (cx) => this.run(n, "toggle", null, cx) }) : head)
-      .when(!collapsed, (el) => el.child(v_flex().gap(6).min_w(0).pl(thinking ? 16 : 0).when(thinking, (b) => b.text_color(t.muted).italic()).children(this.children(n))));
+      .when(!collapsed, (el) => el.child(v_flex().gap(6).min_w(0).pl(thinking ? 16 : 0).when(thinking, (b) => b.text_color(t.muted).italic()).children(body)));
   }
 
   k_rule(n) {

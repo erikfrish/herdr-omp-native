@@ -1,7 +1,7 @@
 // Dev driver: connects to a running host, sends keys from argv steps, dumps the doc.
 // bun scripts/drive.ts <state.json> [step...]   step: "type:text" | "key:enter" | "sleep:ms" | "dump" | "ev:{json}"
 import * as fs from "node:fs";
-import { TspDoc } from "../mod/omp-native/doc.js";
+import { TspDoc } from "../mods/omp-native/doc.js";
 const [statePath, ...steps] = process.argv.slice(2);
 const st = JSON.parse(fs.readFileSync(statePath!, "utf8"));
 const docs = new Map<string, TspDoc>();

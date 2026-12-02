@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isSessionFile, sessionDirs, sessionOf } from "../mod/omp-native/sessions.js";
+import { isSessionFile, sessionDirs, sessionOf } from "../mods/omp-native/sessions.js";
 
 const root = "/h/.omp/agent/sessions";
 

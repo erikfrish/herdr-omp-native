@@ -1,7 +1,7 @@
 // Dev stand-in for omp that opens one surface with a floating `picker` shaped like
 // omp's agent hub (rows with dots, mono labels, model chips, badges, long task
 // details, fact columns), to look at how the view lays it out:
-//   bun mod/omp-native/host.ts --state <state.json> --blobs <dir> -- bun scripts/fake-picker.ts
+//   bun mods/omp-native/host.ts --state <state.json> --blobs <dir> -- bun scripts/fakes/picker.ts
 // then open a tab with props {"id": <state name>} so the view adopts that host.
 // FAKE_LAYOUT=tree or timeline nests the items (depths 0, 1, 2).
 const layout = process.env.FAKE_LAYOUT ?? "rows";

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { imageSize } from "../mod/omp-native/images.js";
+import { imageSize } from "../mods/omp-native/images.js";
 
 const run = (cmd) => Bun.spawnSync(["sh", "-c", cmd]).exitCode === 0;
 

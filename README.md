@@ -9,22 +9,34 @@ settings sheets and the composer are drawn as native Herdr elements in your them
 
 ## Install
 
-Clone this repository, then from its folder:
+Ask the agent in your Herdr window:
+
+> Add the mod github.com/erikfrish/herdr-omp-native
+
+Or copy it yourself:
 
 ```sh
-scripts/install.sh ~/.config/herdr-app
+git clone https://github.com/erikfrish/herdr-omp-native
+cp -R herdr-omp-native/mods/omp-native ~/.config/herdr-app/mods/
 herdr-app check ~/.config/herdr-app/mods/omp-native
 ```
 
 Needs `bun` and `omp` (19.4 or later) on your PATH, in `~/.bun/bin`, or on your
-interactive shell's PATH.
+interactive shell's PATH. [RECIPE.md](RECIPE.md) describes it for an agent to rebuild.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![A turn: thinking, read, edit with its diff, a check](screenshots/session.png) | ![An ask deck answered by dragging the cards](screenshots/ask-deck.png) |
+| ![The agents hub over the transcript](screenshots/agents-hub.png) | ![Sub-agent cards, unfolded and folded](screenshots/subagents.png) |
 
 ## Use
 
-- **Open a session:** the tab bar's **+ → OMP (native)**, or the command palette's
-  **omp (native): new session**, or `herdr-app do mod.open '{"name":"omp-native"}'`. It
-  opens in the focused terminal's folder; if that folder has omp sessions, you choose a
-  new one or one of the five most recent (↑↓, Enter).
+- **Open a session:** the command palette's **omp (native): new session**, or
+  `herdr-app do mod.open '{"name":"omp-native"}'`. It opens in the focused terminal's
+  folder; if that folder has omp sessions, you choose a new one or one of the five most
+  recent (↑↓, Enter).
 - **A session for a given folder:**
   `herdr-app do tab.new --name omp --mod omp-native --props '{"id":"work1","cwd":"/path"}'`
   (`"args": [...]` in props adds omp arguments).
@@ -74,11 +86,14 @@ No network access of its own; omp does what omp does.
 
 `bun test tests`, `bunx tsc --noEmit -p .`, `scripts/install.sh [app home]`.
 `scripts/drive.ts <state.json> type:… key:enter sleep:… dump:<id>` drives a running host
-and prints its document; `scripts/fake-picker.ts` draws an agent hub for layout checks;
-`scripts/measure.ts <state.json> [seconds]` reports a running host's snapshot size and the
-frames that follow; the mod command `omp-native.perf` logs render timings to
-`data/omp-native/perf-<id>.log`. `scripts/xlab` and `scripts/xin` drive a Herdr window on a
-hidden Xwayland with real input.
+and prints its document. `scripts/fakes/` are stand-ins for omp that draw one thing each
+(an agent hub picker, `FAKE_LAYOUT=tree|timeline`; sub-agent cards; pictures without
+sizes); `scripts/visual.sh` runs them in a lab window and compares each capture with a
+baseline in `.visual/` (`--update` writes them). `scripts/measure.ts <state.json> [seconds]`
+reports a running host's snapshot size and the frames that follow; the mod command
+`omp-native.perf` logs render timings to `data/omp-native/perf-<id>.log`. `scripts/xlab` and
+`scripts/xin` drive a Herdr window on a hidden Xwayland with real input (the lab is
+`HERDR_LAB`, default `~/herdr-lab`, with an `env.sh` setting its HOME and runtime dir).
 
 ## License
 

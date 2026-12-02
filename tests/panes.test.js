@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { resolvePane, strayHosts } from "../mod/omp-native/panes.js";
+import { resolvePane, strayHosts } from "../mods/omp-native/panes.js";
 
 const view = (pane, tab) => ({ pane, tab, mod: "omp-native", terminal: null });
 const term = (pane, tab, terminal) => ({ pane, tab, terminal });

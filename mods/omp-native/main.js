@@ -192,8 +192,9 @@ export default class OmpNative extends View {
         cx.spawn(async (cx) => this.adoptHost(cx));
       }
       if (++this.sweepTick % 10 === 0) this.sweep();
-      // Zooming toggles: at most every 2 s, so a zoom Herdr hasn't applied yet isn't undone.
-      if (this.sweepTick % 4 === 0) this.keepZoomed();
+      // A host just added shows beside the view until zoomed: checked every tick (keepZoomed
+      // itself asks at most every 3 s, as zooming toggles).
+      this.keepZoomed();
       this.checkSeen(cx);
       // Running clocks inside entries; a theme switch redraws every entry once.
       const themeKey = JSON.stringify([theme().background, theme().foreground, theme().accent]);
@@ -634,8 +635,13 @@ export default class OmpNative extends View {
     const all = panes();
     const mine = all.find((p) => p.pane === this.pane);
     if (!mine || mine.zoomed) return;
+    // Zooming toggles, and `zoomed` may lag the request: never ask twice within 3 s.
+    if (Date.now() - (this.zoomAt ?? 0) < 3000) return;
     const tab = all.filter((p) => p.tab === mine.tab);
-    if (tab.length === 2 && tab.some((p) => p.terminal === this.hostTerminal)) run("pane.zoom", { pane: this.pane });
+    if (tab.length === 2 && tab.some((p) => p.terminal === this.hostTerminal)) {
+      this.zoomAt = Date.now();
+      run("pane.zoom", { pane: this.pane });
+    }
   }
 
   /** The focus is on the host's terminal pane: put it back on this view's pane. */
