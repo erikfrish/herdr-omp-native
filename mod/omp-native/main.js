@@ -15,13 +15,13 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, terminals, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
 import net from "net";
 import { show_fps_monitor, hide_fps_monitor, fps_monitor_visible } from "gpui-fps";
-import { Buffer } from "buffer";
 import { TspDoc, plain } from "./doc.js";
 import { keyBytes, pasteBytes } from "./keys.js";
 import { parseAnsi } from "./ansi.js";
 import { Renderer, withPalette } from "./render.js";
 import { MOD, resolvePane, strayHosts, liveMap } from "./panes.js";
 import { drawPicker, drawPrefs } from "./sheets.js";
+import { Lines } from "./lines.js";
 
 /** Session id → pane id for every copy (localStorage is shared and kept across restarts). */
 const readPaneMap = () => {
@@ -46,28 +46,6 @@ const TAB_KEYS = [["tab", "omp_native_tab", "\t"], ["shift-tab", "omp_native_bac
 
 const home_ = () => appHome().replace(/\/+$/, "");
 const dataDir = () => `${home_()}/data/${MOD}`;
-
-/** Splits a byte stream into lines (ASCII "\n" never sits inside a UTF-8 sequence). */
-class Lines {
-  constructor() {
-    this.rest = new Uint8Array(0);
-  }
-  push(chunk) {
-    let buf = chunk;
-    if (this.rest.length) {
-      buf = new Uint8Array(this.rest.length + chunk.length);
-      buf.set(this.rest, 0);
-      buf.set(chunk, this.rest.length);
-    }
-    const last = buf.lastIndexOf(10);
-    if (last < 0) {
-      this.rest = buf;
-      return [];
-    }
-    this.rest = buf.slice(last + 1);
-    return Buffer.from(buf.subarray(0, last)).toString("utf8").split("\n").filter((l) => l.length);
-  }
-}
 
 function openSession(cwd, resume) {
   run("tab.new", { name: "omp", mod: MOD, props: { id: Date.now().toString(36), cwd, ...(resume ? { resume } : {}) } });

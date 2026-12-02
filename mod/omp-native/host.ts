@@ -473,9 +473,22 @@ function surfaceWire(s: Surface) {
 const token = randomBytes(16).toString("hex");
 interface ClientData {
   authed: boolean;
+  /** Decodes across chunk edges, so a character split between two reads stays whole. */
+  dec: TextDecoder;
   buf: string;
-  pending: string[];
+  /** Where the next newline search starts in `buf` (everything before has none). */
+  scan: number;
+  /** Bytes the socket hasn't taken yet, in order, and their total. */
+  pending: Uint8Array[];
+  queued: number;
 }
+/** A client that hasn't authenticated gets this long and this many bytes. */
+const AUTH_MS = 3000;
+const AUTH_BYTES = 4096;
+/** An authenticated client's longest line (a big paste), and the most output it may leave
+ *  unread: past that it is dropped, and reconnecting gives it a fresh snapshot. */
+const LINE_MAX = 32 << 20;
+const QUEUE_MAX = 64 << 20;
 const clients = new Set<Socket<ClientData>>();
 
 function snapshot() {
@@ -496,14 +509,17 @@ function snapshot() {
 }
 
 function send(sock: Socket<ClientData>, msg: unknown) {
-  const line = `${JSON.stringify(msg)}\n`;
+  const bytes = Buffer.from(`${JSON.stringify(msg)}\n`);
   const d = sock.data;
-  if (d.pending.length) {
-    d.pending.push(line);
-    return;
+  const n = d.pending.length ? 0 : Math.max(0, sock.write(bytes));
+  if (n >= bytes.length) return;
+  d.pending.push(n ? bytes.subarray(n) : bytes);
+  d.queued += bytes.length - n;
+  if (d.queued > QUEUE_MAX) {
+    d.pending = [];
+    d.queued = 0;
+    sock.end();
   }
-  const n = sock.write(line);
-  if (n < Buffer.byteLength(line)) d.pending.push(Buffer.from(line).subarray(Math.max(0, n)).toString());
 }
 
 let gridTail = "";
@@ -609,25 +625,34 @@ const server = Bun.listen<ClientData>({
   port: 0,
   socket: {
     open(sock) {
-      sock.data = { authed: false, buf: "", pending: [] };
+      sock.data = { authed: false, dec: new TextDecoder(), buf: "", scan: 0, pending: [], queued: 0 };
       clients.add(sock);
+      setTimeout(() => {
+        if (!sock.data.authed) sock.end();
+      }, AUTH_MS).unref();
     },
     data(sock, data) {
-      sock.data.buf += data.toString();
+      const d = sock.data;
+      d.buf += d.dec.decode(data, { stream: true });
       let nl: number;
-      while ((nl = sock.data.buf.indexOf("\n")) >= 0) {
-        const line = sock.data.buf.slice(0, nl);
-        sock.data.buf = sock.data.buf.slice(nl + 1);
+      while ((nl = d.buf.indexOf("\n", d.scan)) >= 0) {
+        const line = d.buf.slice(0, nl);
+        d.buf = d.buf.slice(nl + 1);
+        d.scan = 0;
         if (line.trim()) onClientLine(sock, line);
+        if (!clients.has(sock)) return;
       }
+      d.scan = d.buf.length;
+      if (d.buf.length > (d.authed ? LINE_MAX : AUTH_BYTES)) sock.end();
     },
     drain(sock) {
       const d = sock.data;
       while (d.pending.length) {
-        const line = d.pending[0]!;
-        const n = sock.write(line);
-        if (n < Buffer.byteLength(line)) {
-          d.pending[0] = Buffer.from(line).subarray(Math.max(0, n)).toString();
+        const bytes = d.pending[0]!;
+        const n = Math.max(0, sock.write(bytes));
+        d.queued -= n;
+        if (n < bytes.length) {
+          d.pending[0] = bytes.subarray(n);
           return;
         }
         d.pending.shift();

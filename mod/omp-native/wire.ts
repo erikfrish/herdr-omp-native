@@ -18,6 +18,13 @@ export type OutMsg =
   | { type: "text"; text: string };
 
 const PARAM = /^[A-Za-z0-9_-]+=[\x21-\x3a\x3c-\x7e]*$/;
+/** An unterminated string sequence (APC, OSC, DCS, PM) longer than this is given up on:
+ *  a program's stray `ESC _` or `ESC ]` would otherwise swallow all later output. TSP
+ *  chunks frames far below it. */
+export const STRING_MAX = 1 << 20;
+/** A chunked message larger than this, or idle longer than CHUNK_MS, is dropped. */
+export const CHUNKS_MAX = 24 << 20;
+export const CHUNK_MS = 1000;
 
 /** Splits an APC body after `tsp;` into verb, `k=v` params and body. */
 export function splitTsp(inner: string): { verb: string; params: Record<string, string>; body: string } | null {
@@ -41,7 +48,9 @@ export function splitTsp(inner: string): { verb: string; params: Record<string, 
 export class OutputParser {
   #decoder = new TextDecoder();
   #rest = "";
-  #chunks = new Map<string, { params: Record<string, string>; body: string }>();
+  /** Where in `#rest` the search for its string terminator goes on (it starts the rest). */
+  #resume = 0;
+  #chunks = new Map<string, { params: Record<string, string>; body: string; at: number }>();
 
   push(data: Uint8Array | string): OutMsg[] {
     const s = this.#rest + (typeof data === "string" ? data : this.#decoder.decode(data, { stream: true }));
@@ -71,21 +80,41 @@ export class OutputParser {
         // String sequences end at ST (ESC \) or, for OSC, BEL.
         let end = -1;
         let termLen = 2;
-        for (let j = i + 2; j < s.length; j++) {
+        // A sequence carried over from the last push resumes where its search stopped,
+        // so a long one arriving in many reads is scanned once.
+        let j = i === 0 && this.#resume > 0 ? this.#resume : i + 2;
+        this.#resume = 0;
+        let cancel = -1;
+        for (; j < s.length; j++) {
           const c = s.charCodeAt(j);
           if (c === 0x07 && kind === "]") {
             end = j;
             termLen = 1;
             break;
           }
-          if (c === 0x1b && j + 1 < s.length && s[j + 1] === "\\") {
+          if (c !== 0x1b) continue;
+          if (j + 1 >= s.length) break;
+          if (s[j + 1] === "\\") {
             end = j;
             break;
           }
-          if (c === 0x1b && j + 1 >= s.length) break;
+          // Any other escape cancels the string, as terminals do (TSP's JSON and titles
+          // never hold a raw ESC): parsing goes on from that escape.
+          cancel = j;
+          break;
+        }
+        if (cancel >= 0) {
+          i = cancel;
+          continue;
         }
         if (end < 0) {
+          if (s.length - i > STRING_MAX) {
+            // Never terminated: drop its introducer, and what followed is plain output.
+            i += 2;
+            continue;
+          }
           this.#rest = s.slice(i);
+          this.#resume = j - i;
           break;
         }
         flush();
@@ -146,8 +175,15 @@ export class OutputParser {
       out.push({ type: "tsp", ...m });
       return;
     }
-    const acc = this.#chunks.get(id) ?? { params: m.params, body: "" };
+    const now = Date.now();
+    for (const [k, v] of this.#chunks) if (now - v.at > CHUNK_MS) this.#chunks.delete(k);
+    const acc = this.#chunks.get(id) ?? { params: m.params, body: "", at: now };
     acc.body += m.body;
+    acc.at = now;
+    if (acc.body.length > CHUNKS_MAX) {
+      this.#chunks.delete(id);
+      return;
+    }
     if (m.params.m === "1") {
       this.#chunks.set(id, acc);
       return;

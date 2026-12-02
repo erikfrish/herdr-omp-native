@@ -83,3 +83,41 @@ test("a client with a wrong token is dropped", async () => {
   await until(() => closed);
   expect(got).toBe("");
 }, 30000);
+
+async function connectRaw(port: number) {
+  const s = { got: "", closed: false };
+  const sock = await Bun.connect({
+    hostname: "127.0.0.1",
+    port,
+    socket: { data(_x, d) { s.got += d.toString(); }, close() { s.closed = true; } },
+  });
+  return { sock, s };
+}
+
+test("a client that never authenticates, or floods before it does, is dropped", async () => {
+  const st = JSON.parse(fs.readFileSync(state, "utf8"));
+  const silent = await connectRaw(st.port);
+  const flood = await connectRaw(st.port);
+  flood.sock.write("x".repeat(64 * 1024));
+  await until(() => flood.s.closed, "the flood dropped", 2500);
+  await until(() => silent.s.closed, "the silent client dropped", 6000);
+  expect(silent.s.got + flood.s.got).toBe("");
+}, 30000);
+
+test("input split inside a UTF-8 character reaches the program whole", async () => {
+  const st = JSON.parse(fs.readFileSync(state, "utf8"));
+  const { sock, s } = await connectRaw(st.port);
+  sock.write(`${JSON.stringify({ t: "auth", token: st.token })}\n`);
+  await until(() => s.got.includes('"t":"snap"'), "the snapshot");
+  const bytes = Buffer.from(`${JSON.stringify({ t: "in", data: "жё" })}\n`);
+  const cut = bytes.indexOf(Buffer.from("ж")) + 1;
+  sock.write(bytes.subarray(0, cut));
+  // A real pause between writes so the host reads two TCP chunks (the host is another
+  // process; no fake clock decides how the kernel splits a socket's bytes).
+  await Bun.sleep(50);
+  sock.write(bytes.subarray(cut));
+  // The fake program echoes keys as `key:"…"` text in its document.
+  await until(() => s.got.includes('key:\\"жё\\"'), "the echo of the whole characters");
+  expect(s.got.includes("\ufffd")).toBe(false);
+  sock.end();
+}, 30000);
