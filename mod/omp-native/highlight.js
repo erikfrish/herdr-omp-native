@@ -11,6 +11,8 @@ local end elseif begin rescue unless until module require echo fi esac done
 `.trim().split(/\s+/));
 
 const LINE_COMMENT = { "#": ["py", "python", "sh", "bash", "zsh", "fish", "rb", "ruby", "yaml", "yml", "toml", "nix", "make", "dockerfile", "r", "perl", "conf", "ini"], "--": ["sql", "lua", "hs", "haskell"] };
+/** Languages with `//` and block comments. */
+const SLASH = new Set(["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "javascript", "typescript", "c", "h", "cc", "cpp", "cxx", "hpp", "c++", "go", "rs", "rust", "java", "kt", "kotlin", "swift", "cs", "csharp", "php", "scala", "dart", "css", "scss", "less", "jsonc", "json5", "zig", "proto", "groovy", "gradle"]);
 
 function langOf(lang, path) {
   const l = String(lang ?? "").toLowerCase();
@@ -25,9 +27,12 @@ function langOf(lang, path) {
  */
 export function highlightLine(line, lang, path, state = {}) {
   const l = langOf(lang, path);
-  const hash = LINE_COMMENT["#"].includes(l) || l === "";
+  // An unknown language (or none) gets no comment or string guesses: `https://` is not a
+  // comment and the apostrophe in "don't" opens no string.
+  const known = SLASH.has(l) || LINE_COMMENT["#"].includes(l) || LINE_COMMENT["--"].includes(l) || l === "json";
+  const hash = LINE_COMMENT["#"].includes(l);
   const dash = LINE_COMMENT["--"].includes(l);
-  const slash = !["py", "python", "sh", "bash", "zsh", "fish", "rb", "ruby", "yaml", "yml", "toml", "sql", "lua"].includes(l);
+  const slash = SLASH.has(l);
   const out = [];
   const push = (t, k) => {
     if (!t) return;
@@ -59,7 +64,7 @@ export function highlightLine(line, lang, path, state = {}) {
       return out;
     }
     const q = rest[0];
-    if (q === '"' || q === "'" || q === "`") {
+    if (known && (q === '"' || q === "'" || q === "`")) {
       let j = 1;
       while (j < rest.length && rest[j] !== q) j += rest[j] === "\\" ? 2 : 1;
       push(rest.slice(0, j + 1), "str");

@@ -104,13 +104,20 @@ export function parseAnsi(input) {
             term = 1;
             break;
           }
-          if (s[j] === "\x1b" && s[j + 1] === "\\") {
-            end = j;
-            term = 2;
+          if (s[j] === "\x1b") {
+            if (s[j + 1] === "\\") {
+              end = j;
+              term = 2;
+            }
+            // Any other escape cancels the OSC, as in a terminal.
             break;
           }
         }
-        if (end < 0) break;
+        if (end < 0) {
+          // Cancelled: go on at that escape. Never terminated: the rest is its body, unseen.
+          i = j - 1;
+          continue;
+        }
         const body = s.slice(i + 2, end);
         if (body.startsWith("8;")) {
           const url = body.slice(body.indexOf(";", 2) + 1);
@@ -120,7 +127,8 @@ export function parseAnsi(input) {
         }
         i = end + term - 1;
       } else {
-        i += 1;
+        // ESC with an intermediate byte takes one more (`ESC ( B` from `tput sgr0`); others are two bytes.
+        i += next !== undefined && next >= " " && next <= "/" ? 2 : 1;
       }
       continue;
     }

@@ -132,6 +132,12 @@ describe("parseAnsi", () => {
     expect(lines[0][0]).toEqual({ text: "link", style: { href: "https://x.y" } });
     expect(lines[0][1].style.href).toBeUndefined();
   });
+
+  test("ESC ( B leaves no B; an OSC cut by another escape or never ended hides no later text", () => {
+    expect(stripAnsi("\x1b(Bok\x1b[0m")).toBe("ok");
+    expect(parseAnsi("a\x1b]0;t\x1b[31mred").flat().map((r) => r.text).join("")).toBe("ared");
+    expect(parseAnsi("before\x1b]0;never ended").flat().map((r) => r.text).join("")).toBe("before");
+  });
 });
 
 describe("keyBytes with the kitty protocol (flag 1)", () => {
@@ -166,6 +172,10 @@ describe("highlightLine", () => {
     const st = {};
     expect(highlightLine("a /* b", "c", null, st).at(-1)).toEqual({ t: "/* b", k: "com" });
     expect(highlightLine("c */ d", "c", null, st)[0]).toEqual({ t: "c */", k: "com" });
+  });
+  test("an unknown language guesses no comments or strings", () => {
+    expect(kinds("see https://x.y/z and don't stop", "")).not.toContainEqual(expect.stringMatching(/^(com|str):/));
+    expect(kinds("see https://x.y/z", "md")).toEqual([]);
   });
 });
 
