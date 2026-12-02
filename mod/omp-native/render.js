@@ -266,6 +266,11 @@ export class Renderer {
     if (role === "omp.editor") return this.composer(n);
     if (role === "omp.ask.card") return this.askCard(n);
     if (role === "omp.tray" || role === "omp.toast.status") return v_flex().children(this.children(n));
+    if (role.startsWith("omp.editor.ask")) {
+      // A question the composer asks (tool approval, …): a card over the composer.
+      return v_flex().id(`eq-${n.id}`).w_full().gap(10).px(16).py(14).rounded(14).border_1().border_color(this.t.accent)
+        .bg(this.t.surface ?? this.t.background).shadow_md().children(this.children(n));
+    }
     let el = v_flex().min_w(0).gap(GAP[n.p.gap] ?? (role ? 4 : 6));
     if (n.p.align === "center") el = el.items_center();
     else if (n.p.align === "end") el = el.items_end();
@@ -287,6 +292,10 @@ export class Renderer {
       return this.act(n, h_flex().id(`st-${n.id}`).flex_none().gap(4).items_center().px(6).h(22).rounded(5).text_size(12).text_color(this.t.muted)
         .hover((s) => s.bg(this.t.hover)).children(this.children(n)));
     }
+    if (n.p.actions?.click && /\.action$/.test(role)) {
+      return this.act(n, h_flex().id(`ra-${n.id}`).flex_none().gap(6).items_center().px(10).h(26).rounded(6).border_1().border_color(this.t.border)
+        .text_size(12.5).hover((s) => s.bg(this.t.hover)).children(this.children(n)));
+    }
     let el = h_flex().min_w(0).gap(GAP[n.p.gap] ?? 6);
     const al = n.p.align;
     el = al === "start" ? el.items_start() : al === "end" ? el.items_end() : al === "baseline" ? el.items_baseline() : al === "stretch" ? el : el.items_center();
@@ -303,8 +312,10 @@ export class Renderer {
     if (role === "omp.welcome") return this.welcome(n);
     const t = this.t;
     const collapsed = this.collapsed(n);
-    const head = n.p.head != null ? this.text(n.p.head, { size: 13 }) : null;
-    const body = this.children(n);
+    // A head that names a child node draws that node as the head.
+    const headNode = typeof n.p.head === "string" ? n.c.find((c) => c.id === n.p.head) : null;
+    const head = headNode ? this.node(headNode) : n.p.head != null ? this.text(n.p.head, { size: 13 }) : null;
+    const body = n.c.filter((c) => c !== headNode && !c.p.hidden).map((c) => this.node(c));
     let el = v_flex().min_w(0);
     if (n.p.variant !== "bare") {
       el = el.rounded(8).border_1().border_color(n.p.selected ? t.accent : n.p.tone ? this.tone(n.p.tone, t.border) : t.border)
@@ -621,16 +632,18 @@ export class Renderer {
   k_list(n) {
     const t = this.t;
     const items = n.c.filter((c) => !c.p.hidden);
+    const max = typeof n.p.max === "number" ? n.p.max : n.p.max?.lines;
     if (!items.length) return n.p.empty != null ? this.text(n.p.empty, { size: 13 }).text_color(t.muted).p(8) : div();
     const sel = n.p.selected;
-    const max = typeof n.p.max === "number" ? n.p.max : n.p.max?.lines;
     let shown = items;
-    if (max && items.length > max) {
+    if (max && items.length > max && items.every((c) => c.k === "item")) {
       const at = Math.max(0, items.findIndex((c) => c.id === sel));
       const from = Math.max(0, Math.min(items.length - max, at - Math.floor(max / 2)));
       shown = items.slice(from, from + max);
     }
-    return v_flex().gap(1).min_w(0).children(shown.map((c) => this.item(c, n, c.id === sel)));
+    // A list may hold any node (a scrolling details column), not only items.
+    return v_flex().gap(1).min_w(0).when(!!max, (el) => el.max_h(max * 21).overflow_y_scroll())
+      .children(shown.map((c) => (c.k === "item" ? this.item(c, n, c.id === sel) : this.node(c))));
   }
 
   item(c, list, selected) {
@@ -644,7 +657,7 @@ export class Renderer {
       .when(!!p.disabled, (el) => el.opacity(0.5))
       .when(ask, (el) => el.child(div().flex_none().w(14).text_size(12).text_color(selected ? t.accent : t.dim).child(selected ? "●" : "○")))
       .when(!!p.icon, (el) => el.child(this.icon(p.icon, selected ? t.foreground : t.muted)))
-      .child(div().flex_none().max_w("60%").child(this.text(p.label ?? "", { size: 13, nowrap: true })))
+      .child(div().flex_none().max_w("60%").child(this.text(p.label ?? "", { size: 13, nowrap: true }).when(p.tone === "error", (x) => x.text_color(this.tone("error")))))
       .when(p.detail != null, (el) => el.child(div().flex_1().min_w(0).child(this.text(p.detail, { size: 12.5, nowrap: true }).text_color(t.muted))))
       .when(p.detail == null, (el) => el.child(div().flex_1()))
       .when(p.value != null, (el) => el.child(div().flex_none().max_w("35%").child(this.text(p.value, { size: 12, nowrap: true }).text_color(t.dim))))

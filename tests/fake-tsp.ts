@@ -18,14 +18,15 @@ process.stdin.on("data", (d) => {
       out("NO-TSP\r\n");
       process.exit(3);
     }
-    if (apc < 0) {
-      // Plain keys (no escape sequence): echo them into the document.
-      if (speaking && buf && !buf.includes("\x1b")) {
-        frame([["add", `k${seq}`, "main", null, { id: `k${seq}`, k: "text", p: { text: `key:${JSON.stringify(buf)}` } }]]);
-        buf = "";
-      }
-      return;
+    // Plain input before the next escape is typed keys: echo them into the document.
+    const esc = buf.indexOf("\x1b");
+    if (speaking && esc !== 0 && buf.length) {
+      const keys = esc < 0 ? buf : buf.slice(0, esc);
+      buf = esc < 0 ? "" : buf.slice(esc);
+      frame([["add", `k${seq}`, "main", null, { id: `k${seq}`, k: "text", p: { text: `key:${JSON.stringify(keys)}` } }]]);
+      continue;
     }
+    if (apc < 0) return;
     const end = buf.indexOf("\x1b\\", apc);
     if (end < 0) return;
     const msg = buf.slice(apc + 6, end);
@@ -41,7 +42,8 @@ process.stdin.on("data", (d) => {
       const half = Math.floor(json.length / 2);
       out(`\x1b_tsp;f;c=7;m=1;${json.slice(0, half)}\x1b\\\x1b_tsp;f;c=7;${json.slice(half)}\x1b\\`);
       out(`\x1b_tsp;b;id=deadbeef;mime=image/png;${Buffer.from("PNGDATA").toString("base64")}\x1b\\`);
-    } else if (verb === "e") {
+    } else if (verb === "e" && !(body.ev === "ack" && body.s > 1)) {
+      // Echo every event but later acks (echoing those would ack-loop forever).
       frame([["add", `e${seq}`, "main", null, { id: `e${seq}`, k: "text", p: { text: `ev:${body.ev}:${body.s ?? body.act ?? ""}` } }]]);
     }
   }

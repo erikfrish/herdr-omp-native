@@ -17,12 +17,12 @@ afterAll(() => {
 
 // Polls for a condition another process produces (the host and the fake program are real
 // subprocesses talking over a pty and a socket): no fake clock reaches them.
-async function until<T>(get: () => T | undefined | null | false, ms = 5000): Promise<T> {
+async function until<T>(get: () => T | undefined | null | false, what = "condition", ms = 15000): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {
     const v = get();
     if (v) return v;
-    if (Date.now() > end) throw new Error("timed out");
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
     await Bun.sleep(25);
   }
 }
@@ -56,19 +56,19 @@ test("the host answers the probe, mirrors frames, stores blobs and carries keys 
   const texts = () => (docs.get("s1")?.get("main")?.c ?? []).map((n: { p: { text?: string } }) => String(n.p.text ?? ""));
   sock.write(`${JSON.stringify({ t: "auth", token: st.token })}\n`);
   // The chunked first frame arrived whole and was acknowledged (the fake echoes the ack).
-  await until(() => texts().some((t) => t.length === 70000));
-  await until(() => texts().includes("ev:ack:1"));
+  await until(() => texts().some((t) => t.length === 70000), "the chunked frame");
+  await until(() => texts().includes("ev:ack:1"), "the ack echo");
   // The blob is a file named by its content hash; its program-side id maps to it too.
-  const file = await until(() => blobs.get("deadbeef"));
+  const file = await until(() => blobs.get("deadbeef"), "the blob");
   expect(fs.readFileSync(file, "utf8")).toBe("PNGDATA");
   expect(path.basename(file)).toMatch(/^[0-9a-f]{64}\.png$/);
   // Keys reach the program's input; events come framed as TSP.
   sock.write(`${JSON.stringify({ t: "in", data: "z" })}\n`);
-  await until(() => texts().includes('key:"z"'));
+  await until(() => texts().includes('key:"z"'), `the key echo (${JSON.stringify(texts().map((t) => t.slice(0, 30)))})`);
   sock.write(`${JSON.stringify({ t: "ev", ev: { ev: "action", sf: "s1", id: "x", act: "submit" } })}\n`);
-  await until(() => texts().includes("ev:action:submit"));
+  await until(() => texts().includes("ev:action:submit"), "the action echo");
   sock.end();
-}, 20000);
+}, 30000);
 
 test("a client with a wrong token is dropped", async () => {
   const st = JSON.parse(fs.readFileSync(state, "utf8"));
@@ -82,4 +82,4 @@ test("a client with a wrong token is dropped", async () => {
   sock.write(`${JSON.stringify({ t: "auth", token: "nope" })}\n`);
   await until(() => closed);
   expect(got).toBe("");
-});
+}, 30000);

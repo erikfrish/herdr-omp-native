@@ -151,10 +151,14 @@ function onOutput(m: OutMsg) {
       return;
     case "title":
       title = m.text;
+      // Pass it on to our own terminal (herdr-core), so its title shows omp's.
+      process.stdout.write(`\x1b]2;${m.text}\x1b\\`);
       broadcast({ t: "title", title });
       return;
     case "status":
       status = m.text;
+      // OSC 7501 as omp sent it: herdr-core reads the agent's state (working/blocked/idle) from it.
+      process.stdout.write(`\x1b]7501;${m.text}\x1b\\`);
       broadcast({ t: "status", status });
       return;
     case "clipboard":
@@ -412,9 +416,28 @@ function writeState() {
 writeState();
 console.log(`omp-native host on 127.0.0.1:${server.port}, omp pid ${proc.pid}`);
 
-/** omp's session file: the newest .jsonl under ~/.omp/agent/sessions/*\/ created since we started, for our cwd. */
+/** omp's session file: the .jsonl under ~/.omp/agent/sessions/ that omp holds open (Linux
+ *  /proc; it follows /resume and /new inside omp), else the newest one created since we
+ *  started for our cwd. */
 function findSession(): string | null {
   const root = path.join(ompHome, ".omp", "agent", "sessions");
+  const pids = [String(proc.pid)];
+  try {
+    for (const d of fs.readdirSync("/proc")) {
+      if (!/^\d+$/.test(d)) continue;
+      const stat = fs.readFileSync(`/proc/${d}/stat`, "utf8");
+      const ppid = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1];
+      if (ppid === String(proc.pid)) pids.push(d);
+    }
+  } catch {}
+  for (const pid of pids) {
+    try {
+      for (const fd of fs.readdirSync(`/proc/${pid}/fd`)) {
+        const target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
+        if (target.startsWith(`${root}/`) && target.endsWith(".jsonl")) return target;
+      }
+    } catch {}
+  }
   let best: { f: string; m: number } | null = null;
   try {
     for (const d of fs.readdirSync(root)) {
@@ -442,7 +465,6 @@ function findSession(): string | null {
 }
 
 const sessionTimer = setInterval(() => {
-  if (opts.resume) return; // resumed: omp appends to that file
   const f = findSession();
   if (f && f !== session) {
     session = f;

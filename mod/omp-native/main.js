@@ -26,6 +26,8 @@ const LOGO = `mods/${MOD}/logo.svg`;
 /** Top-level transcript entries drawn at once; older ones behind "Show earlier". */
 const WINDOW = 160;
 const COLUMN = 860;
+/** Chords GPUI would use for focus traversal, sent to omp as the bytes a terminal sends. */
+const TAB_KEYS = [["tab", "omp_native_tab", "\t"], ["shift-tab", "omp_native_backtab", "\x1b[Z"]];
 
 const home_ = () => appHome().replace(/\/+$/, "");
 const dataDir = () => `${home_()}/data/${MOD}`;
@@ -65,6 +67,8 @@ export default class OmpNative extends View {
     }
     this.id = String(p.id);
     this.cwd = p.cwd || home();
+    /** Extra omp arguments from the pane's props (`args`: ["--approval-mode", "always-ask"]). */
+    this.ompArgs = Array.isArray(p.args) ? p.args.map(String) : [];
     this.surfaces = new Map(); // id → { id, mode, role, title, open, doc }
     this.blobs = new Map();
     this.title = "omp";
@@ -76,6 +80,8 @@ export default class OmpNative extends View {
     this.folds = new Map();
     this.menu = null;
     this.selection = null;
+    this.outbox = [];
+    this.writing = false;
     this.windowSize = WINDOW;
     this.follow = true;
     this.size = null;
@@ -88,6 +94,9 @@ export default class OmpNative extends View {
     const nerd = fonts().find((f) => /^Symbols Nerd Font/.test(f)) ?? fonts().find((f) => /Nerd Font Mono$/.test(f)) ?? fonts().find((f) => /Nerd Font/.test(f));
     this.nerd = nerd ?? null;
     if (checking()) return;
+    // Tab and Shift+Tab move GPUI's focus before a key handler sees them; inside this
+    // view they are omp's (completion, thinking level), so bind them to actions here.
+    cx.bind_keys(TAB_KEYS.map(([keystroke, action]) => ({ keystroke, action, context: "OmpNative" })));
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -136,7 +145,7 @@ export default class OmpNative extends View {
     const name = `omp-native-${this.id}`.slice(0, 32);
     const args = ["run", "--bg", "--json", "--no-parent", "--rm", "--name", name, "--cwd", this.cwd, "--label", `omp-native=${this.id}`,
       "--", bun, `${home_()}/mods/${MOD}/host.ts`, "--state", this.statePath, "--blobs", `${dataDir()}/blobs`, "--appHome", home_(),
-      ...(session ? ["--resume", session] : []), "--", omp];
+      ...(session ? ["--resume", session] : []), "--", omp, ...this.ompArgs];
     const r = await hc(args);
     if (r.code !== 0) throw new Error(r.stderr?.trim() || r.stdout?.trim() || "could not start the omp host");
     for (let i = 0; i < 120; i++) {
@@ -161,6 +170,8 @@ export default class OmpNative extends View {
         sock = await net.connect("127.0.0.1", st.port);
       }
       await sock.write(`${JSON.stringify({ t: "auth", token: st.token })}\n`);
+      this.outbox = [];
+      this.writing = false;
       this.sock = sock;
       this.phase = "live";
       this.retries = 0;
@@ -281,8 +292,25 @@ export default class OmpNative extends View {
     return inline ?? [...this.surfaces.values()].pop() ?? null;
   }
 
+  /** Writes go out one at a time, in order: concurrent socket writes can overtake each
+   *  other, which scrambles fast typing ("hello" arriving as "hlelo"). Lines queued while
+   *  a write is in flight leave together in the next one. */
   send(msg) {
-    this.sock?.write(`${JSON.stringify(msg)}\n`).catch(() => {});
+    if (!this.sock) return;
+    this.outbox.push(`${JSON.stringify(msg)}\n`);
+    if (this.writing) return;
+    this.writing = true;
+    const sock = this.sock;
+    const pump = () => {
+      if (!this.outbox.length || sock !== this.sock) {
+        this.writing = false;
+        return;
+      }
+      const chunk = this.outbox.join("");
+      this.outbox = [];
+      sock.write(chunk).then(pump, () => { this.writing = false; });
+    };
+    pump();
   }
 
   emit(sf, ev) {
@@ -330,9 +358,11 @@ export default class OmpNative extends View {
       return;
     }
     if (m.control && !m.alt && key === "v") {
-      const text = cx.read_from_clipboard();
-      // Text pastes as the terminal would; without text omp reads the clipboard itself (images).
-      this.send({ t: "in", data: text != null && text !== "" ? pasteBytes(text) : "\x16" });
+      // Ctrl+V is omp's own smart paste: it reads this machine's clipboard itself (an image
+      // attaches, text pastes). Ctrl+Shift+V pastes the clipboard's text as a terminal would.
+      const text = m.shift ? cx.read_from_clipboard() : null;
+      if (m.shift && !text) return;
+      this.send({ t: "in", data: m.shift ? pasteBytes(text) : "\x16" });
       cx.stop_propagation();
       return;
     }
@@ -400,11 +430,15 @@ export default class OmpNative extends View {
   render(cx) {
     const t = theme();
     if (this.launcher) return div();
-    const root = v_flex().id("root").size_full().relative().bg(t.background).text_color(t.foreground)
+    let root = v_flex().id("root").size_full().relative().bg(t.background).text_color(t.foreground)
       .track_focus(this.fh)
+      .key_context("OmpNative")
       .on_key_down((e, cx) => this.onKey(e, cx))
       .on_mouse_down("left", (_e, cx) => { this.fh.focus(); if (this.menu) { this.menu = null; cx.notify(); } })
       .on_size_change((size, cx) => { this.size = size; this.sendSize(); cx.notify(); });
+    for (const [, action, bytes] of TAB_KEYS) {
+      root = root.on_action(action, (_e, cx) => { if (this.phase === "live") this.send({ t: "in", data: bytes }); cx.stop_propagation(); });
+    }
     const sf = this.active();
     if (!sf || this.phase !== "live" && this.phase !== "exited" || sf.doc.root.c.length === 0) {
       return root.child(this.placeholder(t));
