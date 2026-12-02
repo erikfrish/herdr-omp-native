@@ -145,6 +145,16 @@ function ompThemes(): { dark: OmpTheme | null; light: OmpTheme | null } {
 
 const ompTheme = ompThemes();
 
+// The view's look: dark or light and its background and text colours, which omp asks
+// for (hello's `dark`, OSC 10/11) to pick its own. `--dark 0|1` at start, `theme` from
+// the view after; a change reaches omp as a TSP `theme` event.
+const look = { dark: opts.dark !== "0", bg: "rgb:1c1c/1e1e/2424", fg: "rgb:dada/dcdc/e0e0" };
+/** "#rrggbb" as an xterm colour reply ("rgb:rrrr/gggg/bbbb"), or null. */
+function xtermRgb(hex: unknown): string | null {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(String(hex ?? ""));
+  return m ? `rgb:${m.slice(1, 4).map((c) => c + c).join("/")}` : null;
+}
+
 // ─── surfaces ───────────────────────────────────────────────────────────────
 interface Surface {
   id: string;
@@ -307,10 +317,10 @@ function onOutput(m: OutMsg) {
       toPty("\x1b[>1;10;0c");
       return;
     case "osc11":
-      toPty("\x1b]11;rgb:1c1c/1e1e/2424\x1b\\");
+      toPty(`\x1b]11;${look.bg}\x1b\\`);
       return;
     case "osc10":
-      toPty("\x1b]10;rgb:dada/dcdc/e0e0\x1b\\");
+      toPty(`\x1b]10;${look.fg}\x1b\\`);
       return;
     case "dsr":
       toPty(`\x1b[${rows};1R`);
@@ -375,7 +385,7 @@ function onTsp(verb: string, params: Record<string, string>, body: string) {
       if (value.q === "hello" && (!Array.isArray(value.v) || value.v.includes(1))) {
         reply({
           r: "hello", v: 1, term: "herdr-omp-native", ver: "0.1.0", kinds: KINDS, features: FEATURES,
-          apc: 65536, credits: 4, cols, cell: { w: 8, h: 17 }, dark: true, reduceMotion: false, hour12: false,
+          apc: 65536, credits: 4, cols, cell: { w: 8, h: 17 }, dark: look.dark, reduceMotion: false, hour12: false,
         });
       } else if (value.q === "blobs") {
         const ids: string[] = Array.isArray(value.ids) ? value.ids : [];
@@ -571,6 +581,17 @@ function onClientLine(sock: Socket<ClientData>, line: string) {
     case "ev":
       if (msg.ev && typeof msg.ev === "object" && typeof (msg.ev as Json).ev === "string") sendEvent(msg.ev as Json);
       return;
+    case "theme": {
+      const bg = xtermRgb(msg.bg);
+      const fg = xtermRgb(msg.fg);
+      if (bg) look.bg = bg;
+      if (fg) look.fg = fg;
+      const dark = msg.dark !== false;
+      if (dark === look.dark) return;
+      look.dark = dark;
+      sendEvent({ ev: "theme", dark });
+      return;
+    }
     case "size": {
       const c = Math.max(20, Math.min(400, Math.floor(Number(msg.cols) || cols)));
       const r = Math.max(5, Math.min(200, Math.floor(Number(msg.rows) || rows)));

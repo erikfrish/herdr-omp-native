@@ -121,3 +121,18 @@ test("input split inside a UTF-8 character reaches the program whole", async () 
   expect(s.got.includes("\ufffd")).toBe(false);
   sock.end();
 }, 30000);
+
+test("a switch to a light theme reaches the program as one TSP theme event", async () => {
+  const st = JSON.parse(fs.readFileSync(state, "utf8"));
+  const { sock, s } = await connectRaw(st.port);
+  sock.write(`${JSON.stringify({ t: "auth", token: st.token })}\n`);
+  await until(() => s.got.includes('"t":"snap"'), "the snapshot");
+  const light = `${JSON.stringify({ t: "theme", dark: false, bg: "#eff1f5", fg: "#4c4f69" })}\n`;
+  sock.write(light + light);
+  // The fake program echoes each event it hears as `ev:<name>:` text.
+  await until(() => s.got.includes("ev:theme:"), "the theme event");
+  sock.write(`${JSON.stringify({ t: "in", data: "q" })}\n`);
+  await until(() => s.got.includes('key:\\"q\\"'), "a later key, so a second theme event would have arrived");
+  expect(s.got.split("ev:theme:").length - 1).toBe(1);
+  sock.end();
+}, 30000);

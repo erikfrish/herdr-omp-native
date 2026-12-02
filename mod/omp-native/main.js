@@ -19,6 +19,7 @@ import { TspDoc, plain } from "./doc.js";
 import { chordKey, keyBytes, pasteBytes } from "./keys.js";
 import { parseAnsi } from "./ansi.js";
 import { Renderer, withPalette } from "./render.js";
+import { isDark } from "./palette.js";
 import { MOD, resolvePane, strayHosts, liveMap } from "./panes.js";
 import { drawPicker, drawPrefs } from "./sheets.js";
 import { Lines } from "./lines.js";
@@ -190,6 +191,7 @@ export default class OmpNative extends View {
       const themeKey = JSON.stringify([theme().background, theme().foreground, theme().accent]);
       const all = themeKey !== this.themeKey;
       this.themeKey = themeKey;
+      if (all) this.sendLook();
       this.entryTick++;
       if (this.perf && Date.now() - this.perf.since > 3000) {
         const p = this.perf;
@@ -256,6 +258,7 @@ export default class OmpNative extends View {
     }
     const args = ["run", "--bg", "--json", "--no-parent", "--rm", "--name", name, "--cwd", this.cwd, "--label", `omp-native=${this.id}`,
       "--", bun, `${home_()}/mods/${MOD}/host.ts`, "--state", this.statePath, "--blobs", `${dataDir()}/blobs`, "--appHome", home_(),
+      "--dark", isDark(theme().background) ? "1" : "0",
       ...(session ? ["--resume", session] : []), "--", omp, ...this.ompArgs];
     const r = await hc(args);
     if (r.code !== 0) throw new Error(r.stderr?.trim() || r.stdout?.trim() || "could not start the omp host");
@@ -297,6 +300,7 @@ export default class OmpNative extends View {
       this.retries = 0;
       this.sentSize = null;
       this.sendSize();
+      this.sendLook();
       cx.notify();
       const lines = new Lines();
       for (;;) {
@@ -725,6 +729,13 @@ export default class OmpNative extends View {
     if (this.sentSize?.cols === cols && this.sentSize?.rows === rows) return;
     this.sentSize = { cols, rows };
     this.send({ t: "size", cols, rows });
+  }
+
+  /** Light or dark and the colours, so omp picks its own palette (ANSI, highlighting) for
+   *  this background; the host passes a change on as a TSP `theme` event. */
+  sendLook() {
+    const th = theme();
+    this.send({ t: "theme", dark: isDark(th.background), bg: th.background, fg: th.foreground });
   }
 
   async close() {

@@ -29,6 +29,11 @@ function luminance(c) {
   return v ? 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2] : 0;
 }
 
+/** A background dark enough that text on it is light. */
+export function isDark(bg) {
+  return luminance(bg) < 0.5;
+}
+
 /** `a` mixed over `b` by `k` (0..1). */
 export function mix(a, b, k) {
   const x = rgb(a);
