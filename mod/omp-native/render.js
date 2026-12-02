@@ -9,7 +9,7 @@
 
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, HoverCard } from "gpui-base";
-import { parseAnsi } from "./ansi.js";
+import { ansiOf, parseAnsi } from "./ansi.js";
 import { plain } from "./doc.js";
 import { highlightLine } from "./highlight.js";
 import { withPalette, mix } from "./palette.js";
@@ -585,7 +585,7 @@ export class Renderer {
   }
 
   k_ansi(n) {
-    const lines = parseAnsi(n.p.text ?? "");
+    const lines = ansiOf(n.id, String(n.p.text ?? ""));
     if (lines.length === 1 && lines[0].length === 0) return div();
     const inTool = this.inTool(n);
     return this.act(n, v_flex().min_w(0).when(!inTool, (el) => el.rounded(6).bg(this.t.raised ?? this.t.surface).px(12).py(8))
@@ -593,7 +593,7 @@ export class Renderer {
   }
 
   k_rows(n) {
-    return this.ansiLines(n.id, (n.p.lines ?? []).map((l) => parseAnsi(l)[0] ?? []));
+    return this.ansiLines(n.id, (n.p.lines ?? []).map((l, i) => ansiOf(`${n.id}#${i}`, String(l))[0] ?? []));
   }
 
   k_image(n) {

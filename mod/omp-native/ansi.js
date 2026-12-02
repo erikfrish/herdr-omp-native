@@ -175,3 +175,22 @@ function toRuns(cells) {
 export function stripAnsi(s) {
   return parseAnsi(s).map((l) => l.map((r) => r.text).join("")).join("\n");
 }
+
+/** Parsed ANSI text per node: a running tool's card redraws twice a second and its output
+ *  grows by appends, so the same text is parsed once, and text that grew past a line end
+ *  only parses what was added. Oldest entries go past ANSI_MAX. */
+const ANSI = new Map();
+const ANSI_MAX = 400;
+export function ansiOf(id, text) {
+  const old = ANSI.get(id);
+  if (old && old.text === text) return old.lines;
+  let lines;
+  if (old && old.text.endsWith("\n") && text.startsWith(old.text)) {
+    const more = parseAnsi(text.slice(old.text.length));
+    lines = more.length === 1 && more[0].length === 0 ? old.lines : [...old.lines, ...more];
+  } else lines = parseAnsi(text);
+  ANSI.delete(id);
+  ANSI.set(id, { text, lines });
+  if (ANSI.size > ANSI_MAX) ANSI.delete(ANSI.keys().next().value);
+  return lines;
+}

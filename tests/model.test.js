@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { TspDoc, mergeProps, pickerRows } from "../mod/omp-native/doc.js";
 import { keyBytes, pasteBytes } from "../mod/omp-native/keys.js";
-import { parseAnsi, stripAnsi } from "../mod/omp-native/ansi.js";
+import { ansiOf, parseAnsi, stripAnsi } from "../mod/omp-native/ansi.js";
 
 
 const regions = (doc) => doc.applyOps([
@@ -137,6 +137,16 @@ describe("parseAnsi", () => {
     expect(stripAnsi("\x1b(Bok\x1b[0m")).toBe("ok");
     expect(parseAnsi("a\x1b]0;t\x1b[31mred").flat().map((r) => r.text).join("")).toBe("ared");
     expect(parseAnsi("before\x1b]0;never ended").flat().map((r) => r.text).join("")).toBe("before");
+  });
+
+  test("cached parsing of growing output matches parsing it whole", () => {
+    const parts = ["\x1b[32mok\x1b[0m line 1\n", "line 2\n", "part", "ial 3\x1b[1m!\x1b[0m\n", "\r50%\r100%\n"];
+    let text = "";
+    for (const p of parts) {
+      text += p;
+      expect(ansiOf("node-1", text)).toEqual(parseAnsi(text));
+    }
+    expect(ansiOf("node-1", "replaced\n")).toEqual(parseAnsi("replaced\n"));
   });
 });
 
