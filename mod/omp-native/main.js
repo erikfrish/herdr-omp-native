@@ -115,22 +115,26 @@ export default class OmpNative extends View {
     }
   }
 
-  async which(cmd) {
-    try {
-      const r = await exec("sh", ["-lc", `command -v ${cmd}`]);
-      return r.stdout.trim().split("\n").pop() || cmd;
-    } catch {
-      return cmd;
-    }
+  /** Absolute paths of bun and omp as the person's own shell finds them: tools such as
+   *  ~/.bun/bin are often only on the interactive shell's PATH, not the app's or a login sh's. */
+  async tools() {
+    const names = ["bun", "omp"];
+    const r = await exec("sh", ["-c", `exec "\${SHELL:-sh}" -ic 'command -v ${names.join("; command -v ")}' </dev/null`], { timeout: 15000 }).catch(() => null);
+    const lines = (r?.stdout ?? "").split("\n").map((l) => l.trim());
+    return names.map((n) => {
+      const found = lines.findLast((l) => l.startsWith("/") && l.endsWith(`/${n}`));
+      if (!found) throw new Error(`${n} is not on your shell's PATH`);
+      return found;
+    });
   }
 
   async startHost(cx) {
     this.phase = "starting";
     cx.notify();
     const session = (await readTextFile(`${this.statePath}.session`).catch(() => null))?.trim();
-    const bun = await this.which("bun");
-    const omp = await this.which("omp");
-    const args = ["run", "--bg", "--json", "--no-parent", "--rm", "--name", `omp-native-${this.id}`.slice(0, 32), "--cwd", this.cwd, "--label", `omp-native=${this.id}`,
+    const [bun, omp] = await this.tools();
+    const name = `omp-native-${this.id}`.slice(0, 32);
+    const args = ["run", "--bg", "--json", "--no-parent", "--rm", "--name", name, "--cwd", this.cwd, "--label", `omp-native=${this.id}`,
       "--", bun, `${home_()}/mods/${MOD}/host.ts`, "--state", this.statePath, "--blobs", `${dataDir()}/blobs`, "--appHome", home_(),
       ...(session ? ["--resume", session] : []), "--", omp];
     const r = await hc(args);
@@ -139,6 +143,8 @@ export default class OmpNative extends View {
       await cx.sleep(250);
       const st = await this.readJson(this.statePath);
       if (st?.port) return st;
+      // A host that died before writing its state is gone (--rm): stop waiting for it.
+      if (i % 8 === 7 && (await hc(["get", name, "--json"])).code !== 0) throw new Error("the omp host exited while starting");
     }
     throw new Error("the omp host did not come up in 30 s");
   }
@@ -185,6 +191,8 @@ export default class OmpNative extends View {
       if (this.phase === "live") this.phase = "lost";
     } catch (e) {
       this.error = String(e?.message ?? e);
+      // A host that could not start shows why at once; a dropped live one is started again.
+      if (this.phase !== "live") this.retries = 3;
       this.phase = "lost";
     }
     this.sock = null;
