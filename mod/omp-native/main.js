@@ -241,6 +241,14 @@ export default class OmpNative extends View {
     return `${dataDir()}/${this.id}.json`;
   }
 
+  /** Process `pid` runs host.ts with this session's state file (`ps` works on Linux and macOS). */
+  async hostAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    const r = await exec("ps", ["-o", "args=", "-p", String(pid)]).catch(() => null);
+    const args = r?.stdout ?? "";
+    return args.includes("host.ts") && args.includes(this.statePath);
+  }
+
   async readJson(path) {
     try {
       const t = await readTextFile(path);
@@ -269,6 +277,12 @@ export default class OmpNative extends View {
     const session = (await readTextFile(`${this.statePath}.session`).catch(() => null))?.trim() || this.resume;
     const [bun, omp] = await this.tools();
     const name = `omp-native-${this.id}`.slice(0, 32);
+    // Only called once this session's host is gone: a terminal still under its name holds
+    // an omp whose host was killed hard. End it, or two omps would write one session file.
+    if ((await hc(["get", name, "--json"]).catch(() => ({ code: 1 }))).code === 0) {
+      await hc(["kill", name]).catch(() => {});
+      for (let i = 0; i < 20 && (await hc(["get", name, "--json"]).catch(() => ({ code: 1 }))).code === 0; i++) await cx.sleep(150);
+    }
     const args = ["run", "--bg", "--json", "--no-parent", "--rm", "--name", name, "--cwd", this.cwd, "--label", `omp-native=${this.id}`,
       "--", bun, `${home_()}/mods/${MOD}/host.ts`, "--state", this.statePath, "--blobs", `${dataDir()}/blobs`, "--appHome", home_(),
       ...(session ? ["--resume", session] : []), "--", omp, ...this.ompArgs];
@@ -285,16 +299,25 @@ export default class OmpNative extends View {
   }
 
   async connect(cx) {
+    // One connection chain at a time: a newer one (Reconnect during a retry's wait) makes
+    // this one stop at its next step, so two hosts never start on one session file.
+    const gen = this.gen = (this.gen ?? 0) + 1;
+    const stale = () => gen !== this.gen;
     this.phase = "connecting";
     this.error = null;
     cx.notify();
     try {
       let st = await this.readJson(this.statePath);
+      // A host killed hard leaves its state file; its port may be someone else's by now, and
+      // they would get the token. Only connect while that pid still runs this session's host.
+      if (st?.port && !(await this.hostAlive(st.pid))) st = null;
       let sock = st?.port ? await net.connect("127.0.0.1", st.port).catch(() => null) : null;
+      if (stale()) return sock?.close();
       if (!sock) {
         st = await this.startHost(cx);
         sock = await net.connect("127.0.0.1", st.port);
       }
+      if (stale()) return sock.close();
       await sock.write(`${JSON.stringify({ t: "auth", token: st.token })}\n`);
       this.outbox = [];
       this.writing = false;
@@ -313,7 +336,7 @@ export default class OmpNative extends View {
           if (/timed out/i.test(String(e?.message ?? e))) continue;
           throw e;
         }
-        if (chunk === null) break;
+        if (chunk === null || stale()) break;
         const atEnd = this.atEnd();
         for (const line of lines.push(chunk)) {
           try {
@@ -329,13 +352,16 @@ export default class OmpNative extends View {
         this.syncEntries(cx);
         cx.notify();
       }
+      if (stale()) return sock.close();
       if (this.phase === "live") this.phase = "lost";
     } catch (e) {
+      if (stale()) return;
       this.error = String(e?.message ?? e);
       // A host that could not start shows why at once; a dropped live one is started again.
       if (this.phase !== "live") this.retries = 3;
       this.phase = "lost";
     }
+    if (stale()) return;
     this.sock = null;
     this.setPassthrough(false);
     cx.notify();
@@ -343,6 +369,7 @@ export default class OmpNative extends View {
     // resumes the session, a few times before leaving it to the Reconnect button.
     if (this.phase === "lost" && (this.retries = (this.retries ?? 0) + 1) <= 3) {
       await cx.sleep(1000 * this.retries);
+      if (stale()) return;
       this.surfaces.clear();
       return this.connect(cx);
     }
@@ -841,6 +868,9 @@ export default class OmpNative extends View {
   }
 
   restart(cx) {
+    // A press while it is already starting (Enter's auto-repeat, a double click) is that one.
+    if (this.phase === "connecting" || this.phase === "starting") return;
+    this.phase = "connecting";
     this.dropEntries();
     this.surfaces.clear();
     this.exitCode = null;
