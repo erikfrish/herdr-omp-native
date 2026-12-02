@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { TspDoc } from "../mod/omp-native/doc.js";
 import { contextLabels, parseTokens } from "../mod/omp-native/ctx.js";
 
-// Node shapes as omp 19 sends them (recorded with the tsp-probe).
+// Node shapes as omp 19 sends them (its frames as the host logs them with --record).
 const composer = (meter) => [
   ["add", "dock", "s1", null, { id: "dock", k: "col" }],
   ["add", "dock/composer/0", "dock", null, { id: "dock/composer/0", k: "col", c: [
