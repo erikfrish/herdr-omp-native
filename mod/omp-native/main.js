@@ -905,8 +905,13 @@ export default class OmpNative extends View {
     if (c.k === "picker" || c.k === "prefs") {
       const size = p.size ?? "lg";
       const w = size === "screen" ? "100%" : size === "md" ? 820 : 1040;
+      // A press on the dim backdrop closes the sheet as Esc does in omp (Tern's click-away);
+      // presses inside the sheet stop here and never reach the backdrop.
       return div().id(`fl-${c.id}`).absolute().inset_0().flex().items_center().justify_center().p(size === "screen" ? 0 : 28).bg("#00000033")
-        .child(v_flex().w(w).max_w("100%").h(size === "md" ? "70%" : "86%").child(R.node(c)));
+        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.dismissSheet(); })
+        .child(v_flex().w(w).max_w("100%").h(size === "md" ? "70%" : "86%")
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .child(R.node(c)));
     }
     if (c.k === "toast") return div().id(`fl-${c.id}`).absolute().top(16).right(16).child(R.node(c));
     if (c.k === "overlay") {
@@ -918,6 +923,13 @@ export default class OmpNative extends View {
       return box.child(v_flex().w(w).max_w("100%").max_h("88%").child(R.node(c)));
     }
     return div().id(`fl-${c.id}`).absolute().inset_0().flex().items_center().justify_center().child(v_flex().max_w(COLUMN).child(R.node(c)));
+  }
+
+  /** Esc to omp, the way its pickers and settings sheets close. */
+  dismissSheet() {
+    if (this.phase !== "live") return;
+    const bytes = keyBytes({ key: "escape", modifiers: {} }, this.kitty);
+    if (bytes) this.send({ t: "in", data: bytes });
   }
 
   menuEl(sf, t) {
