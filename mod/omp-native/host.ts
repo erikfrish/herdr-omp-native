@@ -434,7 +434,33 @@ function onClientLine(sock: Socket<ClientData>, line: string) {
     case "kill":
       proc.kill("SIGTERM");
       return;
+    // A prompt from another client (Herdline on a phone): omp's own atomic `send`, which keeps a
+    // displaced draft for recall, to the live composer. Answered with whether it went to omp.
+    case "prompt":
+    case "stop": {
+      const id = typeof msg.id === "string" ? msg.id : "";
+      const text = typeof msg.text === "string" ? msg.text : "";
+      const editor = liveEditor();
+      const why = !editor ? "no_composer" : msg.t === "prompt" && !text.trim() ? "empty" : msg.t === "prompt" && editor.node.p.sendable !== true ? "not_sendable" : null;
+      if (why || !editor) {
+        send(sock, { t: msg.t, id, ok: false, reason: why });
+        return;
+      }
+      sendEvent(msg.t === "prompt" ? { ev: "send", sf: editor.sf, id: editor.node.id, text } : { ev: "action", sf: editor.sf, id: editor.node.id, act: "interrupt" });
+      send(sock, { t: msg.t, id, ok: true, status });
+      return;
+    }
   }
+}
+
+/** omp's composer editor on an open, live surface: the node a `send` addresses. */
+function liveEditor(): { sf: string; node: { id: string; p: Record<string, unknown> } } | null {
+  if (exited !== null) return null;
+  for (const s of surfaces.values()) {
+    if (!s.open || s.doc.suspended) continue;
+    for (const node of s.doc.index.values()) if (node.k === "editor" && "sendable" in node.p) return { sf: s.id, node };
+  }
+  return null;
 }
 
 const server = Bun.listen<ClientData>({
