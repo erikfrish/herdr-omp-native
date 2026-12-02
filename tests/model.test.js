@@ -171,6 +171,12 @@ describe("chords on a Cyrillic layout", () => {
   });
 });
 
+import { swipeWay } from "../mod/omp-native/swipe.js";
+
+test("a swipe-deck drag answers by its way once it is long enough; down answers nothing", () => {
+  expect([swipeWay(80, 10), swipeWay(-80, 10), swipeWay(5, -90), swipeWay(5, 90), swipeWay(30, 20)]).toEqual(["right", "left", "up", null, null]);
+});
+
 import { highlightLine } from "../mod/omp-native/highlight.js";
 import { withPalette } from "../mod/omp-native/palette.js";
 

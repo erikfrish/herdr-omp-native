@@ -13,6 +13,7 @@ import { parseAnsi } from "./ansi.js";
 import { plain } from "./doc.js";
 import { highlightLine } from "./highlight.js";
 import { withPalette, mix } from "./palette.js";
+import { swipeWay } from "./swipe.js";
 
 export { withPalette };
 
@@ -20,6 +21,9 @@ const COLUMN_W = 800;
 const PUA = /[\u{e000}-\u{f8ff}\u{f0000}-\u{10ffff}]/u;
 const PUA_SPLIT = /([\u{e000}-\u{f8ff}\u{f0000}-\u{10ffff}]+)/u;
 const GAP = { none: 0, xs: 2, sm: 6, md: 10, lg: 16 };
+/** Drags on swipe-deck cards in progress: card id → { x, y, dx, dy } (renderers are rebuilt
+ *  every frame, the drag outlives them). */
+const SWIPES = new Map();
 const SPIN = {
   dots: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
   braille: ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"],
@@ -296,11 +300,58 @@ export class Renderer {
     return div();
   }
 
+  /** The deck's current card. A drag past SWIPE_PX right, left or up sends the card's
+   *  `actions.swipe` verdict for that way; its stamp (Yes, No, Skip) shows while dragging. */
+  swipeCard(n) {
+    const t = this.t;
+    const ways = n.p.actions?.swipe ?? {};
+    const d = SWIPES.get(n.id);
+    const way = d ? swipeWay(d.dx, d.dy) : null;
+    const stamps = n.c.filter((c) => c.p.role === "omp.swipe.stamp");
+    // The stamps come yes, no, skip: right, left, up.
+    const stamp = way ? stamps[{ right: 0, left: 1, up: 2 }[way]] : null;
+    const tone = stamp ? this.tone(stamp.p.tone, t.accent) : null;
+    const end = (e, cx) => {
+      const s = SWIPES.get(n.id);
+      if (!s) return;
+      SWIPES.delete(n.id);
+      const w = swipeWay(s.dx, s.dy);
+      if (w && ways[w]) this.e.emit({ ev: "action", id: n.id, act: ways[w] });
+      cx.notify();
+    };
+    return v_flex().id(`sw-${n.id}`).w_full().gap(10).p(16).rounded(14).border_1()
+      .border_color(tone ?? t.border).bg(t.surface ?? t.background).cursor_grab()
+      .children(n.c.filter((c) => c.p.role !== "omp.swipe.stamp").map((c) => this.node(c)))
+      .when(!!stamp, (el) => el.child(div().text_size(15).font_semibold().text_color(tone).child(String(stamp.p.text ?? ""))))
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        SWIPES.set(n.id, { x: e.position.x, y: e.position.y, dx: 0, dy: 0 });
+      })
+      .on_mouse_move((e, cx) => {
+        const s = SWIPES.get(n.id);
+        if (!s) return;
+        // Released outside the card: no verdict.
+        if (e.pressed_button !== "left") {
+          SWIPES.delete(n.id);
+          return cx.notify();
+        }
+        const w0 = swipeWay(s.dx, s.dy);
+        s.dx = e.position.x - s.x;
+        s.dy = e.position.y - s.y;
+        if (swipeWay(s.dx, s.dy) !== w0) cx.notify();
+      })
+      .on_mouse_up("left", end);
+  }
+
   k_col(n) {
     const role = n.p.role ?? "";
     if (role === "omp.assistant") return this.assistant(n);
     if (role === "omp.editor") return this.composer(n);
     if (role === "omp.ask.card") return this.askCard(n);
+    // omp's swipe deck (ask with a <booldeck>): the next card and the one leaving are
+    // Tern's animation layers; here only the current card shows, and dragging answers it.
+    if (role === "omp.swipe.next" || role === "omp.swipe.gone") return div();
+    if (role === "omp.swipe.card") return this.swipeCard(n);
     if (role === "omp.tray" || role === "omp.toast.status") return v_flex().children(this.children(n));
     if (role.startsWith("omp.editor.ask")) {
       // A question the composer asks (tool approval, …): a card over the composer.
