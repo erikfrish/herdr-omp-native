@@ -58,6 +58,18 @@ function writePrivate(file: string, data: string | Uint8Array) {
   fs.renameSync(tmp, file);
 }
 privateDir(blobDir);
+// Blobs nothing has stored or reused for 30 days go: a program asks which blobs the host
+// has (`q blobs`) and sends a missing one again, so pruning loses nothing but disk.
+const BLOB_DAYS = 30;
+try {
+  const old = Date.now() - BLOB_DAYS * 86400000;
+  for (const n of fs.readdirSync(blobDir)) {
+    const f = path.join(blobDir, n);
+    try {
+      if (fs.statSync(f).mtimeMs < old) fs.unlinkSync(f);
+    } catch {}
+  }
+} catch {}
 
 /** Kinds the view draws. omp falls back (other kinds or `rows`) for the rest. */
 const KINDS = [
@@ -384,7 +396,7 @@ function onTsp(verb: string, params: Record<string, string>, body: string) {
       // Only for a protocol version both speak; silence leaves the program a plain terminal.
       if (value.q === "hello" && (!Array.isArray(value.v) || value.v.includes(1))) {
         reply({
-          r: "hello", v: 1, term: "herdr-omp-native", ver: "0.1.0", kinds: KINDS, features: FEATURES,
+          r: "hello", v: 1, term: "herdr-omp-native", ver: "0.2.0", kinds: KINDS, features: FEATURES,
           apc: 65536, credits: 4, cols, cell: { w: 8, h: 17 }, dark: look.dark, reduceMotion: false, hour12: false,
         });
       } else if (value.q === "blobs") {
@@ -481,6 +493,7 @@ function onBlob(params: Record<string, string>, body: string) {
   const file = path.join(blobDir, `${id}.${ext}`);
   try {
     if (!fs.existsSync(file)) writePrivate(file, bytes);
+    else fs.utimesSync(file, new Date(), new Date()); // sent again: in use, not pruned
   } catch (e) {
     console.error("blob write failed", e);
     return;
@@ -535,8 +548,9 @@ function snapshot() {
   };
 }
 
+/** Sends one message (an object, or a broadcast's bytes made once for every client). */
 function send(sock: Socket<ClientData>, msg: unknown) {
-  const bytes = Buffer.from(`${JSON.stringify(msg)}\n`);
+  const bytes = msg instanceof Uint8Array ? msg : Buffer.from(`${JSON.stringify(msg)}\n`);
   const d = sock.data;
   const n = d.pending.length ? 0 : Math.max(0, sock.write(bytes));
   if (n >= bytes.length) return;
@@ -555,7 +569,8 @@ function broadcast(msg: { t: string; [k: string]: unknown }) {
     gridTail = (gridTail + String(msg.text)).slice(-8000);
     if (surfacesSeen && [...surfaces.values()].some((s) => s.open && !s.doc.suspended)) return;
   }
-  for (const c of clients) if (c.data.authed) send(c, msg);
+  let bytes: Uint8Array | null = null;
+  for (const c of clients) if (c.data.authed) send(c, (bytes ??= Buffer.from(`${JSON.stringify(msg)}\n`)));
 }
 
 function onClientLine(sock: Socket<ClientData>, line: string) {

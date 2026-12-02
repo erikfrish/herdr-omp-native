@@ -37,6 +37,10 @@ const writePaneMap = (map) => {
   const text = JSON.stringify(map);
   if (localStorage.getItem("panes") !== text) localStorage.setItem("panes", text);
 };
+/** bun's and omp's paths, once found (tools()). */
+let TOOLS = null;
+/** The Tab chords go into Herdr's keymap once, not once per copy. */
+let KEYS_BOUND = false;
 const LOGO = `mods/${MOD}/logo.svg`;
 /** Top-level transcript entries drawn at once; older ones behind "Show earlier". */
 const WINDOW = 160;
@@ -163,7 +167,10 @@ export default class OmpNative extends View {
     this.sweepTick = 0;
     // Tab and Shift+Tab move GPUI's focus before a key handler sees them; inside this
     // view they are omp's (completion, thinking level), so bind them to actions here.
-    cx.bind_keys(TAB_KEYS.map(([keystroke, action]) => ({ keystroke, action, context: "OmpNative" })));
+    if (!KEYS_BOUND) {
+      KEYS_BOUND = true;
+      cx.bind_keys(TAB_KEYS.map(([keystroke, action]) => ({ keystroke, action, context: "OmpNative" })));
+    }
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -232,17 +239,27 @@ export default class OmpNative extends View {
     }
   }
 
-  /** Absolute paths of bun and omp as the person's own shell finds them: tools such as
-   *  ~/.bun/bin are often only on the interactive shell's PATH, not the app's or a login sh's. */
+  /** Absolute paths of bun and omp: the app's PATH and ~/.bun/bin first (quick, any shell),
+   *  then the person's interactive shell, where tools such as ~/.bun/bin often are only.
+   *  The first answer is kept for the session of the app. */
   async tools() {
+    if (TOOLS) return TOOLS;
     const names = ["bun", "omp"];
-    const r = await exec("sh", ["-c", `exec "\${SHELL:-sh}" -ic 'command -v ${names.join("; command -v ")}' </dev/null`], { timeout: 15000 }).catch(() => null);
-    const lines = (r?.stdout ?? "").split("\n").map((l) => l.trim());
-    return names.map((n) => {
-      const found = lines.findLast((l) => l.startsWith("/") && l.endsWith(`/${n}`));
-      if (!found) throw new Error(`${n} is not on your shell's PATH`);
-      return found;
-    });
+    const pick = (out) => {
+      const lines = (out ?? "").split("\n").map((l) => l.trim());
+      return names.map((n) => lines.findLast((l) => l.startsWith("/") && l.endsWith(`/${n}`)) ?? null);
+    };
+    const quick = await exec("sh", ["-c", 'for n in "$@"; do command -v "$n" || { [ -x "$HOME/.bun/bin/$n" ] && echo "$HOME/.bun/bin/$n"; }; done', "sh", ...names], { timeout: 5000 }).catch(() => null);
+    let found = pick(quick?.stdout);
+    if (found.includes(null)) {
+      const r = await exec("sh", ["-c", `exec "\${SHELL:-sh}" -ic 'command -v ${names.join("; command -v ")}' </dev/null`], { timeout: 15000 }).catch(() => null);
+      const more = pick(r?.stdout);
+      found = found.map((f, i) => f ?? more[i]);
+    }
+    const missing = names.filter((_n, i) => !found[i]);
+    if (missing.length) throw new Error(`${missing.join(" and ")} ${missing.length > 1 ? "are" : "is"} not on your PATH or your shell's`);
+    TOOLS = found;
+    return found;
   }
 
   async startHost(cx) {
