@@ -12,11 +12,13 @@ import { v_flex, h_flex, TextView, HoverCard } from "gpui-base";
 import { parseAnsi } from "./ansi.js";
 import { plain } from "./doc.js";
 import { highlightLine } from "./highlight.js";
-import { withPalette } from "./palette.js";
+import { withPalette, mix } from "./palette.js";
 
 export { withPalette };
 
 const COLUMN_W = 800;
+const PUA = /[\u{e000}-\u{f8ff}\u{f0000}-\u{10ffff}]/u;
+const PUA_SPLIT = /([\u{e000}-\u{f8ff}\u{f0000}-\u{10ffff}]+)/u;
 const GAP = { none: 0, xs: 2, sm: 6, md: 10, lg: 16 };
 const SPIN = {
   dots: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
@@ -50,7 +52,7 @@ export class Renderer {
    */
   constructor(env) {
     this.e = env;
-    this.t = withPalette(env.t);
+    this.t = withPalette(env.t, env.omp);
   }
 
   // ─── colours and text ────────────────────────────────────────────────────
@@ -85,14 +87,19 @@ export class Renderer {
         case "warning": st.color = this.tone("warning"); break;
         case "error": case "del": st.color = this.tone("error"); if (tok === "del") st.strike = true; break;
         case "info": st.color = this.tone("info"); break;
-        case "code": st.mono = true; st.code = true; break;
+        case "code": st.mono = true; st.code = true; st.color = t.codeInline; break;
         case "mono": case "path": case "key": case "num": st.mono = true; break;
         case "mark": st.bg = t.selection ?? t.selected; break;
         case "typo": st.underline = true; break;
         case "icon": st.icon = true; break;
         case "hide": st.hide = true; break;
         default: {
-          // omp theme tokens (statusLineGitDirty, thinkingText, toolTitle, …)
+          // omp theme tokens (statusLineGitDirty, thinkingText, toolTitle, …): their colour.
+          if (t.omp?.[tok]) {
+            st.color = t.omp[tok];
+            if (tok === "thinkingText") st.italic = true;
+            break;
+          }
           const k = tok.toLowerCase();
           if (/dirty|warn|pending|modified/.test(k)) st.color = this.tone("warning");
           else if (/untracked|info|cyan/.test(k)) st.color = this.tone("info");
@@ -122,7 +129,12 @@ export class Renderer {
 
   /** A TspText (string or spans) as one wrapping run of styled words. */
   text(spans, opts = {}) {
-    const list = typeof spans === "string" ? [{ t: spans }] : Array.isArray(spans) ? spans : [];
+    // Private-use glyphs (Nerd Font icons in titles and tips) draw in the icon face,
+    // as their own runs, so they neither show as boxes nor overlap the text after them.
+    const list = (typeof spans === "string" ? [{ t: spans }] : Array.isArray(spans) ? spans : []).flatMap((sp) => {
+      if (!sp?.t || !PUA.test(sp.t)) return [sp];
+      return sp.t.split(PUA_SPLIT).filter(Boolean).map((t) => (PUA.test(t) ? { ...sp, t: `${t}\u00a0`, s: `${sp.s ?? ""} icon` } : { ...sp, t }));
+    });
     const size = opts.size ?? 14;
     const shown = list.filter((s) => s && s.t && !String(s.s ?? "").split(/\s+/).includes("hide"));
     const one = (s) => {
@@ -304,8 +316,9 @@ export class Renderer {
   k_row(n) {
     const role = n.p.role ?? "";
     if (role === "omp.usage.turn") {
-      return this.act(n, h_flex().gap(0).items_baseline().font_family(this.e.mono).text_size(10.5).text_color(this.t.dim).opacity(0.6)
-        .children(n.c.map((c) => (c.k === "text" ? this.text(c.p.spans ?? c.p.text ?? "", { size: 10.5, nowrap: true }).text_color(this.t.dim) : this.node(c)))));
+      // One dim mono row under each response; the rate in the secondary text colour.
+      return this.act(n, h_flex().id(`ut-${n.id}`).gap(0).items_baseline().font_family(this.e.mono).text_size(11).text_color(this.t.dim)
+        .children(n.c.map((c) => (c.k === "text" ? this.text(c.p.spans ?? c.p.text ?? "", { size: 11, nowrap: true }).text_color(this.t.dim) : this.node(c).text_color(this.t.secondary)))));
     }
     if (role === "omp.composer.model") {
       return this.act(n, h_flex().id(`m-${n.id}`).flex_none().gap(6).items_center().h(28).px(10).rounded(14).border_1().border_color(this.t.border)
@@ -332,6 +345,7 @@ export class Renderer {
   k_card(n) {
     const role = n.p.role ?? "";
     if (role === "omp.user") return this.userTurn(n);
+    if (role === "omp.error") return this.errorCard(n);
     if (role === "omp.welcome") return this.welcome(n);
     const t = this.t;
     const collapsed = this.collapsed(n);
@@ -433,7 +447,7 @@ export class Renderer {
   /** One line of code, coloured by token kind. */
   codeLine(line, lang, path, state, color) {
     const t = this.t;
-    const kind = { kw: t.violet, str: t.success, com: t.dim, num: t.warning, fn: t.accent, type: t.info };
+    const kind = { kw: t.violet, str: t.string, com: t.comment, num: t.number, fn: t.fn, type: t.info };
     if (!line) return div().flex_none().child(" ");
     return h_flex().flex_none().whitespace_nowrap().text_color(color ?? t.foreground)
       .children(highlightLine(line, lang, path, state).map((tok, i) => {
@@ -460,7 +474,7 @@ export class Renderer {
     const text = String(n.p.text ?? "").replace(/\n$/, "");
     const lines = text.split("\n");
     const body = this.clamp(n, lines, (ls, off) => this.codeBlock(n.id, ls, { start: (n.p.start ?? 1) + off, nums: n.p.nums?.slice(off, off + ls.length), numbered: !!n.p.numbers || n.p.start != null, marks: n.p.marks, lang: n.p.lang, path: n.p.path }));
-    return this.act(n, v_flex().min_w(0).rounded(6).bg(this.t.raised ?? this.t.surface).px(12).py(8).gap(4)
+    return this.act(n, v_flex().min_w(0).rounded(12).bg(this.t.codeFill).border_1().border_color(this.t.line2).px(14).py(12).gap(4)
       .when(!!n.p.path && !this.inTool(n), (el) => el.child(div().text_size(11.5).font_family(this.e.mono).text_color(this.t.muted).child(n.p.path)))
       .child(body));
   }
@@ -479,10 +493,10 @@ export class Renderer {
         lines.push(...h.lines);
       }
     } else lines = String(n.p.text ?? "").replace(/\n$/, "").split("\n");
-    const color = (l) => l.startsWith("+") && !l.startsWith("+++") ? this.tone("success") : l.startsWith("-") && !l.startsWith("---") ? this.tone("error") : l.startsWith("@@") ? t.accent : t.foreground;
-    const bg = (l) => l.startsWith("+") && !l.startsWith("+++") ? `${t.success}22` : l.startsWith("-") && !l.startsWith("---") ? `${t.error}22` : null;
+    const color = (l) => l.startsWith("+") && !l.startsWith("+++") ? t.diffAdd : l.startsWith("-") && !l.startsWith("---") ? t.diffDel : l.startsWith("@@") ? t.accent : t.foreground;
+    const bg = (l) => l.startsWith("+") && !l.startsWith("+++") ? `${t.diffAdd}22` : l.startsWith("-") && !l.startsWith("---") ? `${t.diffDel}22` : null;
     const hl = {};
-    return v_flex().min_w(0).rounded(6).bg(t.raised ?? t.surface).py(6).font_family(this.e.mono).text_size(12.5).overflow_x_scroll()
+    return v_flex().min_w(0).rounded(12).bg(t.codeFill).border_1().border_color(t.line2).py(8).font_family(this.e.mono).text_size(12.5).overflow_x_scroll()
       .children(lines.map((l, i) => {
         const code = /^[-+ ]/.test(l) && !/^(\+\+\+|---)/.test(l);
         return h_flex().id(`d-${n.id}-${i}`).px(12).whitespace_nowrap().text_color(color(l)).when(!!bg(l), (el) => el.bg(bg(l)))
@@ -496,14 +510,14 @@ export class Renderer {
     return this.t[`ansi${c.ansi}`] ?? fallback;
   }
 
-  ansiLines(id, lines) {
+  ansiLines(id, lines, base) {
     const t = this.t;
     return v_flex().min_w(0).font_family(this.e.mono).text_size(12.5).overflow_x_scroll()
       .children(lines.map((runs, i) => h_flex().id(`${id}-${i}`).min_w(0).whitespace_nowrap()
         .when(runs.length === 0, (el) => el.h(17))
         .children(runs.map((r, j) => {
           const s = r.style;
-          let fg = this.ansiColor(s.fg, t.foreground);
+          let fg = this.ansiColor(s.fg, base ?? t.foreground);
           let bg = this.ansiColor(s.bg, null);
           if (s.inverse) [fg, bg] = [bg ?? t.background, fg];
           let el = div().id(`r${j}`).flex_none().text_color(fg).child(r.text.replace(/ /g, "\u00a0"));
@@ -523,7 +537,7 @@ export class Renderer {
     if (lines.length === 1 && lines[0].length === 0) return div();
     const inTool = this.inTool(n);
     return this.act(n, v_flex().min_w(0).when(!inTool, (el) => el.rounded(6).bg(this.t.raised ?? this.t.surface).px(12).py(8))
-      .child(this.clamp(n, lines, (ls, off) => this.ansiLines(n.id, ls), n.p.follow !== false)));
+      .child(this.clamp(n, lines, (ls, off) => this.ansiLines(n.id, ls, inTool ? this.t.omp?.toolOutput ?? this.t.muted : undefined), n.p.follow !== false)));
   }
 
   k_rows(n) {
@@ -693,16 +707,18 @@ export class Renderer {
     const t = this.t;
     const p = c.p;
     const ask = p.role === "omp.ask.option";
-    return this.act(c, h_flex().id(`it-${c.id}`).gap(8).items_center().px(8).py(ask ? 7 : 4).rounded(6).min_w(0)
-      .when(selected, (el) => el.bg(t.selected ?? t.hover))
-      .when(ask, (el) => el.border_1().border_color(selected ? t.accent : t.border))
-      .when(!p.disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+    // Ask options: 37px rows, radius 12; the selected one gets a fill and a 2px accent bar.
+    return this.act(c, h_flex().id(`it-${c.id}`).relative().gap(10).items_center().px(ask ? 12 : 10).py(ask ? 8 : 3).min_h(ask ? 37 : 24).rounded(ask ? 12 : 6).min_w(0).overflow_hidden()
+      .when(selected, (el) => el.bg(t.line2))
+      .when(selected && ask, (el) => el.child(div().absolute().left(0).top(0).bottom(0).w(2).bg(t.accent)))
+      .when(!p.disabled, (el) => el.cursor_pointer().hover((s) => s.bg(selected ? t.line2 : t.line1)))
       .when(!!p.disabled, (el) => el.opacity(0.5))
-      .when(ask, (el) => el.child(div().flex_none().w(14).text_size(12).text_color(selected ? t.accent : t.dim).child(selected ? "●" : "○")))
+      .when(ask, (el) => el.child(div().flex_none().w(18).h(18).rounded(9).border_1().border_color(selected ? t.foreground : t.line4).flex().items_center().justify_center()
+        .when(selected, (x) => x.bg(t.foreground).child(div().w(6).h(6).rounded(3).bg(t.background)))))
       .when(!!p.icon, (el) => el.child(this.icon(p.icon, selected ? t.foreground : t.muted)))
       // A label alone on its row (ask and approval choices) wraps over the whole row;
       // beside a detail it keeps one line.
-      .when(p.detail == null, (el) => el.child(div().flex_1().min_w(0).child(this.text(p.label ?? "", { size: 13 }).when(p.tone === "error", (x) => x.text_color(this.tone("error"))))))
+      .when(p.detail == null, (el) => el.child(div().flex_1().min_w(0).child(this.text(p.label ?? "", { size: ask ? 14 : 13 }).when(ask, (x) => x.font_medium()).when(p.tone === "error", (x) => x.text_color(this.tone("error"))))))
       .when(p.detail != null, (el) => el.child(div().flex_none().max_w("60%").child(this.text(p.label ?? "", { size: 13, nowrap: true }).when(p.tone === "error", (x) => x.text_color(this.tone("error")))))
         .child(div().flex_1().min_w(0).child(this.text(p.detail, { size: 12.5, nowrap: true }).text_color(t.muted))))
       .when(p.value != null, (el) => el.child(div().flex_none().max_w("35%").child(this.text(p.value, { size: 12, nowrap: true }).text_color(t.dim))))
@@ -747,7 +763,10 @@ export class Renderer {
     const live = focused && this.e.focused;
     const cursor = Math.max(0, Math.min(text.length, p.cursor ?? text.length));
     const anchor = p.anchor == null ? null : Math.max(0, Math.min(text.length, p.anchor));
-    const [selA, selB] = anchor == null || anchor === cursor ? [cursor, cursor] : [Math.min(anchor, cursor), Math.max(anchor, cursor)];
+    // A selection made here (double click, shift+click) wins over the program's anchor while
+    // the text is unchanged.
+    const local = this.e.selection?.(n.id, text.length);
+    const [selA, selB] = local ? [local.from, local.to] : anchor == null || anchor === cursor ? [cursor, cursor] : [Math.min(anchor, cursor), Math.max(anchor, cursor)];
     const caret = () => div().flex_none().w(2).h(18).bg(t.accent).rounded(1).loop("opacity", { from: 0.15, to: 1, period: 1000 });
     const size = 14.5;
     const mono = !!p.lang || !!p.mode;
@@ -794,9 +813,20 @@ export class Renderer {
           const frac = Math.max(0, Math.min(1, (e.local_position?.x ?? 0) / w));
           let to = at + Math.round(frac * word.length);
           if (to > at && to < at + word.length && /[\udc00-\udfff]/.test(text[to])) to--;
-          if (to !== cursor || anchor != null) this.e.emit({ ev: "edit", id: n.id, from: to, to, text: "", cursor: to, len: text.length });
           this.e.focusView();
           cx.stop_propagation();
+          if (e.click_count >= 2) {
+            // Double click: the word (without its trailing space).
+            const core = word.replace(/\s+$/, "");
+            if (core) this.e.select(n.id, at, at + core.length, text.length, cx);
+            return;
+          }
+          if (e.modifiers?.shift) {
+            this.e.select(n.id, Math.min(cursor, to), Math.max(cursor, to), text.length, cx);
+            return;
+          }
+          this.e.select(null, 0, 0, 0, cx);
+          if (to !== cursor || anchor != null) this.e.emit({ ev: "edit", id: n.id, from: to, to, text: "", cursor: to, len: text.length });
         });
       }
       if (d) el = this.styled(el, d.st, size);
@@ -833,14 +863,18 @@ export class Renderer {
     const primary = v === "primary";
     const danger = v === "danger";
     const label = String(p.text ?? "");
-    let el = h_flex().id(`b-${n.id}`).flex_none().gap(6).items_center().px(label ? 12 : 6).h(p.size === "sm" ? 24 : 30).rounded(p.size === "sm" ? 6 : 8).text_size(13)
-      .when(primary, (e) => e.bg(t.solid ?? t.accent).text_color(t.solid_foreground ?? t.accent_foreground ?? t.background))
-      .when(danger, (e) => e.bg(this.tone("error")).text_color(t.background))
-      .when(!primary && !danger && v !== "quiet", (e) => e.border_1().border_color(t.border).text_color(t.foreground))
+    // omp's action buttons (`omp.btn`) are 30px pills; primary = accent fill, danger = error tint.
+    const pill = p.role === "omp.btn";
+    const errTone = danger || p.tone === "error";
+    let el = h_flex().id(`b-${n.id}`).flex_none().gap(6).items_center().px(label ? (pill ? 14 : 12) : 6).h(p.size === "sm" ? 24 : 30)
+      .rounded(pill ? 15 : p.size === "sm" ? 6 : 8).text_size(pill ? 12.5 : 13).font_medium()
+      .when(primary, (e) => e.bg(t.accent).text_color(t.accent_foreground))
+      .when(!primary && errTone, (e) => e.bg(mix(t.error, t.background, 0.08)).border_1().border_color(mix(t.error, t.background, 0.22)).text_color(t.error))
+      .when(!primary && !errTone && v !== "quiet", (e) => e.border_1().border_color(t.line2).text_color(t.secondary))
       .when(v === "quiet", (e) => e.text_color(t.muted))
       .when(!!p.on, (e) => e.bg(t.selected ?? t.hover))
       .when(disabled, (e) => e.opacity(0.5))
-      .when(!disabled, (e) => e.cursor_pointer().hover((s) => (primary || danger ? s.opacity(0.88) : s.bg(t.hover))))
+      .when(!disabled, (e) => e.cursor_pointer().hover((s) => (primary || errTone ? s.opacity(0.9) : s.bg(t.line1).border_color(t.line3))))
       .when(!!p.busy, (e) => e.child(div().text_color(t.muted).frames(SPIN.orbit, 90)))
       .when(!!p.icon && !p.busy, (e) => e.child(this.icon(p.icon, null, 13)))
       .when(!!label, (e) => e.child(label))
@@ -944,19 +978,25 @@ export class Renderer {
     const mono = this.e.mono;
     switch (p.targetKind) {
       case "path": {
-        const cut = s.lastIndexOf("/") + 1;
-        return h_flex().min_w(0).flex_shrink(1).overflow_hidden().font_family(mono).text_size(13)
-          .child(div().flex_shrink(1).min_w(0).truncate().text_color(t.muted).child(s.slice(0, cut)))
-          .child(div().flex_none().text_color(t.foreground).child(s.slice(cut)));
+        // dir/ in muted, the file name weight 550, :lines muted.
+        const m = /^(.*?)(:\d+(?:-\d+)?)?$/.exec(s);
+        const path = m?.[1] ?? s;
+        const cut = path.lastIndexOf("/") + 1;
+        return h_flex().min_w(0).flex_shrink(1).overflow_hidden().font_family(mono).text_size(12.5).items_baseline()
+          .child(div().flex_shrink(1).min_w(0).truncate().text_color(t.muted).child(path.slice(0, cut)))
+          .child(div().flex_none().font_weight(550).text_color(t.foreground).child(path.slice(cut)))
+          .when(!!m?.[2], (el) => el.child(div().flex_none().text_color(t.muted).child(m[2])));
       }
-      case "command":
-        return div().min_w(0).flex_shrink(1).truncate().font_family(mono).text_size(13).text_color(t.foreground).child(s);
+      case "command": {
+        const line = s.split("\n")[0];
+        return h_flex().min_w(0).flex_shrink(1).overflow_hidden().font_family(mono).text_size(12.5).child(this.codeLine(line, p.lang ?? "bash", null, {}, t.foreground));
+      }
       case "pattern": case "query":
-        return div().min_w(0).flex_shrink(1).truncate().font_family(mono).text_size(13).text_color(t.accent).child(`“${s}”`);
+        return div().min_w(0).flex_shrink(1).truncate().text_size(13).text_color(t.accent).child(s);
       default:
         return typeof tgt === "string"
-          ? div().min_w(0).flex_shrink(1).truncate().text_size(13.5).text_color(t.muted).child(s)
-          : this.text(tgt, { size: 13.5, nowrap: true }).text_color(t.muted);
+          ? div().min_w(0).flex_shrink(1).truncate().text_size(13).text_color(t.secondary).child(s)
+          : this.text(tgt, { size: 13, nowrap: true }).text_color(t.secondary);
     }
   }
 
@@ -966,55 +1006,61 @@ export class Renderer {
     const collapsed = this.collapsed(n);
     const running = p.status === "running" || p.status === "pending";
     const error = p.status === "error" || (p.exit != null && p.exit !== 0);
+    const asking = running && /ask|approval/.test(String(p.role ?? p.name));
     const kids = n.c.filter((c) => !c.p.hidden);
-    const card = p.frame !== "inline";
     const ms = running ? this.age(n, p.age) : p.took;
     if (running) this.e.ticking = true;
-    const head = h_flex().id(`th-${n.id}`).gap(8).items_center().min_w(0).py(4)
-      .when(!!p.collapsible, (h) => h.cursor_pointer())
-      .child(div().flex_none().w(16).text_size(13).text_color(error ? this.tone("error") : t.muted).child(TOOL_ICON(p.name)))
-      .child(div().flex_none().text_size(14).font_semibold().text_color(t.foreground).child(plain(p.title) || p.name))
+    const iconColor = error ? t.error : asking ? t.warning : running ? t.working : t.muted;
+    const meta = (m, i) => {
+      const s = plain(m);
+      const c = /^\+\d/.test(s) ? t.diffAdd : /^[−-]\d/.test(s) ? t.diffDel : t.dim;
+      return this.text(m, { size: 11.5, nowrap: true }).font_family(this.e.mono).text_color(c);
+    };
+    // Head: 24px, unframed; its hover fill bleeds 6px past the text edge.
+    const head = h_flex().id(`th-${n.id}`).h(24).mx(-6).px(6).rounded(7).gap(8).items_center().min_w(0)
+      .when(!!p.collapsible, (h) => h.cursor_pointer().hover((x) => x.bg(t.line1)))
+      .child(div().flex_none().w(14).text_size(13).text_color(iconColor).when(running && !asking, (x) => x.loop("opacity", { from: 0.45, to: 1, period: 1200 })).child(TOOL_ICON(p.name)))
+      .child(div().flex_none().text_size(13).font_medium().text_color(t.omp?.toolTitle ?? t.foreground).child(plain(p.title) || p.name))
       .when(p.target != null, (h) => h.child(this.toolTarget(p)))
-      .children((p.meta ?? []).map((m, i) => this.text(m, { size: 12, nowrap: true }).font_family(this.e.mono).text_color(t.dim)))
-      .children((p.badges ?? []).map((b, i) => this.k_badge({ id: `${n.id}-b${i}`, p: { text: b.text, tone: b.tone, title: b.title } })))
-      .when(p.exit != null && p.exit !== 0, (h) => h.child(div().px(5).rounded(4).bg(this.tone("error")).text_color(t.background).text_size(11).child(`exit ${p.exit}`)))
+      .children((p.badges ?? []).map((b, i) => div().id(`tb-${i}`).flex_none().h(20).px(8).flex().items_center().rounded(10).border_1().border_color(t.line2).bg(t.line1)
+        .text_size(11.5).font_medium().text_color(b.tone ? this.tone(b.tone) : t.secondary).child(b.text)))
+      .children((p.meta ?? []).map(meta))
+      .when(p.exit != null && p.exit !== 0, (h) => h.child(div().px(5).rounded(4).bg(`${t.error}33`).text_color(t.error).text_size(11).font_family(this.e.mono).child(`exit ${p.exit}`)))
       .when(p.note != null, (h) => h.child(this.text(p.note, { size: 12, nowrap: true }).text_color(t.dim)))
       .child(div().flex_1())
-      .when(running, (h) => h.child(this.statusChip("running")))
-      .when(ms != null && (running || ms >= 1000), (h) => h.child(div().flex_none().font_family(this.e.mono).text_size(11.5).text_color(t.dim).child(dur(ms))))
+      // Fast calls (under a second) show no time.
+      .when(ms != null && (running || ms >= 1000), (h) => h.child(div().flex_none().font_family(this.e.mono).text_size(11.5).text_color(running ? t.secondary : t.dim).child(dur(ms))))
       .when(!!p.collapsible && kids.length > 0, (h) => h.child(div().flex_none().w(12).text_size(11).text_color(t.dim).child(collapsed ? "›" : "⌄")));
     const tipped = p.intent ? head.tooltip(p.intent) : head;
     const headEl = p.collapsible ? this.act(n, tipped, { click: (cx) => this.run(n, "toggle", null, cx) }) : this.act(n, tipped);
     const prev = p.preview;
     let body = null;
     if (kids.length && (!collapsed || (prev && prev !== "none"))) {
-      let inner = v_flex().min_w(0).gap(0).children(kids.map((c) => this.toolPart(c, n)));
-      if (collapsed && prev?.lines) inner = inner.max_h(prev.lines * 19 + 24).overflow_hidden();
-      body = v_flex().min_w(0).rounded(8).border_1().border_color(error ? this.tone("error") : t.border).bg(t.surface ?? t.background).overflow_hidden().child(inner);
+      let inner = v_flex().min_w(0).gap(0).children(kids.map((c, i) => this.toolPart(c, n, i)));
+      if (collapsed && prev?.lines) inner = inner.max_h(prev.lines * 17 + 24).overflow_hidden();
+      // Body: one frame, radius 12, code fill, 1px ring; an error ring at 45%.
+      body = v_flex().min_w(0).rounded(12).border_1().border_color(error ? mix(t.error, t.background, 0.45) : t.line2).bg(t.codeFill).overflow_hidden().child(inner);
     }
-    return v_flex().min_w(0).gap(4).child(headEl).when(!!body, (el) => el.child(body)).when(card && !body && kids.length === 0, (el) => el);
+    return v_flex().min_w(0).gap(6).child(headEl).when(!!body, (el) => el.child(body));
   }
 
-  /** One child of a tool body: framed sections stacked with dividers. */
-  toolPart(c, tool) {
+  /** One part of a tool body: sections of 10px 14px with 1px dividers between them. */
+  toolPart(c, tool, i) {
     const t = this.t;
     const role = c.p.role ?? "";
+    const section = (el) => div().min_w(0).px(14).py(10).when(i > 0, (x) => x.border_t(1).border_color(t.line1)).child(el);
     if (c.k === "shell" || role.endsWith(".command")) {
       const cmd = tool.p.command ?? plain(tool.p.target);
-      return h_flex().px(14).py(8).border_b(1).border_color(t.border).font_family(this.e.mono).text_size(13)
-        .child(div().flex_1().min_w(0).text_color(this.tone("warning")).child(cmd));
+      return section(v_flex().min_w(0).font_family(this.e.mono).text_size(13).children(String(cmd).split("\n").map((l, k) => this.codeLine(l, tool.p.lang ?? "bash", null, {}, t.foreground))));
     }
     if (role === "omp.run") {
-      return v_flex().min_w(0).children(c.c.filter((x) => !x.p.hidden).map((x) => this.toolPart(x, tool)));
+      return v_flex().min_w(0).children(c.c.filter((x) => !x.p.hidden).map((x, k) => this.toolPart(x, tool, i + k)));
     }
     if (role === "omp.run.foot") {
-      return h_flex().gap(8).items_center().px(14).py(6).border_t(1).border_color(t.border).text_size(12.5).children(this.children(c));
+      return h_flex().h(30).gap(8).items_center().px(14).border_t(1).border_color(t.line1).text_size(12.5).children(this.children(c));
     }
-    if (c.k === "ansi" || c.k === "code" || c.k === "diff") {
-      return div().min_w(0).px(14).py(8).child(c.k === "ansi" ? this.k_ansi(c) : this.node(c));
-    }
-    if (c.k === "checklist") return div().px(14).py(8).child(this.node(c));
-    return div().min_w(0).px(14).py(8).child(this.node(c));
+    if (c.k === "ansi") return section(div().min_w(0).text_color(t.omp?.toolOutput ?? t.muted).child(this.k_ansi(c)));
+    return section(this.node(c));
   }
 
   k_checklist(n) {
@@ -1111,7 +1157,7 @@ export class Renderer {
     const tools = n.c.find((c) => c.p.role === "omp.user.tools");
     const body = n.c.filter((c) => c !== tools && !c.p.hidden);
     return v_flex().w_full().items_end().gap(4).py(4)
-      .child(this.act(n, v_flex().id(`u-${n.id}`).max_w("78%").px(16).py(10).rounded(16).bg(t.userBubble ?? t.hover ?? t.raised).gap(6).children(body.map((c) => this.node(c)))))
+      .child(this.act(n, v_flex().id(`u-${n.id}`).max_w(540).px(16).py(10).rounded_tl(18).rounded_tr(18).rounded_bl(18).rounded_br(6).bg(t.userBubble).gap(8).children(body.map((c) => this.node(c)))))
       .when(!!tools, (el) => el.child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim).opacity(0.8).child(this.node(tools))));
   }
 
@@ -1142,16 +1188,30 @@ export class Renderer {
     const tone = n.p.tone ? this.tone(n.p.tone, t.border) : null;
     return v_flex().w_full().gap(4)
       .when(!!meter && !meter.p.hidden, (el) => el.child(this.node(meter)))
-      .child(v_flex().id(`cmp-${n.id}`).w_full().gap(10).px(16).pt(14).pb(10).rounded(18).bg(t.surface ?? t.background)
-        .border_1().border_color(tone ?? t.border).shadow_md()
+      .child(v_flex().id(`cmp-${n.id}`).w_full().gap(10).px(16).pt(14).pb(10).rounded(22).bg(t.raisedFill)
+        .border_1().border_color(tone ?? t.line2).shadow_md()
         .on_mouse_down("left", () => this.e.focusView())
         .children(rest.map((c) => this.node(c))));
   }
 
+  /** Ask card: 5% accent fill, a ~28% accent ring, radius 12. */
   askCard(n) {
     const t = this.t;
-    return v_flex().w_full().gap(10).px(16).py(14).rounded(12).border_1().border_color(t.accent).bg(t.surface ?? t.background)
+    return v_flex().w_full().gap(10).px(16).py(14).rounded(12).border_1().border_color(mix(t.accent, t.background, 0.28)).bg(mix(t.accent, t.background, 0.05))
       .children(this.children(n));
+  }
+
+  /** Error card: error at 6% fill, a 14% ring and a 2px error bar on the left edge. */
+  errorCard(n) {
+    const t = this.t;
+    const headNode = typeof n.p.head === "string" ? n.c.find((c) => c.id === n.p.head) : null;
+    const body = n.c.filter((c) => c !== headNode && !c.p.hidden);
+    return h_flex().w_full().rounded(12).overflow_hidden().border_1().border_color(mix(t.error, t.background, 0.14)).bg(mix(t.error, t.background, 0.06))
+      .child(div().w(2).h_full().flex_none().bg(t.error).self_stretch())
+      .child(v_flex().flex_1().min_w(0).gap(6).pl(12).pr(12).pt(10).pb(10)
+        .child(h_flex().gap(8).items_center().child(div().text_size(13).text_color(t.error).child("⚠"))
+          .child(headNode ? this.node(headNode) : this.text(n.p.head ?? "", { size: 13 }).font_weight(550)))
+        .child(v_flex().pl(22).gap(8).text_color(t.secondary).children(body.map((c) => this.node(c)))));
   }
 }
 

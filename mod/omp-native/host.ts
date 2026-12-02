@@ -58,6 +58,76 @@ function record(dir: string, what: unknown) {
   } catch {}
 }
 
+// ─── omp's theme ────────────────────────────────────────────────────────────
+// The view colours the session from omp's own theme tokens (accent, muted, dim,
+// statusLine*, syntax*, toolDiff*, …), as Tern does, rather than from Herdr's ANSI
+// colours. omp names its themes in config.yml (`theme: {dark, light}`); their files are
+// omp's own (`defaults.json`, `dark.json`, `light.json`, ~/.omp/agent/themes/*.json).
+type OmpTheme = { name: string; colors: Record<string, string>; export?: Record<string, string> };
+
+function ompThemeDirs(): string[] {
+  const dirs = [path.join(ompHomeEarly(), ".omp", "agent", "themes")];
+  const roots = [path.join(ompHomeEarly(), ".bun", "install", "global", "node_modules")];
+  try {
+    let d = path.dirname(fs.realpathSync(Bun.which(command[0] ?? "omp") ?? command[0] ?? ""));
+    for (let i = 0; i < 8; i++, d = path.dirname(d)) if (path.basename(d) === "node_modules") roots.unshift(d);
+  } catch {}
+  for (const r of roots) dirs.push(path.join(r, "@oh-my-pi", "pi-tui", "src", "theme"));
+  return dirs;
+}
+
+function ompHomeEarly(): string {
+  return process.env.OMP_NATIVE_HOME || os.homedir();
+}
+
+function resolveTheme(raw: { name?: string; vars?: Record<string, unknown>; colors?: Record<string, unknown>; export?: Record<string, string> }, name: string): OmpTheme {
+  const vars = raw.vars ?? {};
+  const colors: Record<string, string> = {};
+  // Values are "#rrggbb", a var or colour name, "" (the terminal default) or a 256-colour index.
+  const val = (v: unknown, depth = 0): string => {
+    if (typeof v !== "string" || !v) return "";
+    if (v.startsWith("#")) return v;
+    if (depth > 4) return "";
+    return val(vars[v] ?? raw.colors?.[v], depth + 1);
+  };
+  for (const [k, v] of Object.entries(raw.colors ?? {})) {
+    const c = val(v);
+    if (c) colors[k] = c;
+  }
+  return { name, colors, export: raw.export };
+}
+
+function loadOmpTheme(name: string): OmpTheme | null {
+  for (const dir of ompThemeDirs()) {
+    try {
+      const own = path.join(dir, `${name}.json`);
+      if (fs.existsSync(own)) return resolveTheme(JSON.parse(fs.readFileSync(own, "utf8")), name);
+      const all = path.join(dir, "defaults.json");
+      if (fs.existsSync(all)) {
+        const t = JSON.parse(fs.readFileSync(all, "utf8"))[name];
+        if (t) return resolveTheme(t, name);
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function ompThemes(): { dark: OmpTheme | null; light: OmpTheme | null } {
+  let dark = "dark";
+  let light = "light";
+  try {
+    const cfg = fs.readFileSync(path.join(ompHomeEarly(), ".omp", "agent", "config.yml"), "utf8");
+    const block = /^theme:\s*\n((?:[ \t]+\S.*\n?)+)/m.exec(cfg)?.[1] ?? "";
+    dark = /^\s*dark:\s*["']?([\w.-]+)/m.exec(block)?.[1] ?? dark;
+    light = /^\s*light:\s*["']?([\w.-]+)/m.exec(block)?.[1] ?? light;
+    const single = /^theme:\s*["']?([\w.-]+)["']?\s*$/m.exec(cfg)?.[1];
+    if (single) dark = light = single;
+  } catch {}
+  return { dark: loadOmpTheme(dark) ?? loadOmpTheme("dark"), light: loadOmpTheme(light) ?? loadOmpTheme("light") };
+}
+
+const ompTheme = ompThemes();
+
 // ─── surfaces ───────────────────────────────────────────────────────────────
 interface Surface {
   id: string;
@@ -130,7 +200,20 @@ function gridOwned(): boolean {
   return live.length === 0 || live.some((s) => s.doc.suspended);
 }
 
+let passthroughTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Grid ownership settles before the view is told: omp closes its surface just before it
+ *  exits, and an external editor's window should not flash open for that. */
 function updatePassthrough() {
+  if (gridOwned() === passthrough) return;
+  if (passthroughTimer) return;
+  passthroughTimer = setTimeout(() => {
+    passthroughTimer = null;
+    applyPassthrough();
+  }, passthrough ? 0 : 400);
+}
+
+function applyPassthrough() {
   const on = gridOwned();
   if (on === passthrough) return;
   passthrough = on;
@@ -375,6 +458,7 @@ function snapshot() {
     passthrough,
     terminal: ownTerminal,
     kitty: kittyFlags(),
+    ompTheme,
   };
 }
 
@@ -435,18 +519,41 @@ function onClientLine(sock: Socket<ClientData>, line: string) {
       proc.kill("SIGTERM");
       return;
     // A prompt from another client (Herdline on a phone): omp's own atomic `send`, which keeps a
-    // displaced draft for recall, to the live composer. Answered with whether it went to omp.
+    // displaced draft for recall, to the live composer. With images, which only omp's paste
+    // attaches, into an empty composer only: each image path and the text pasted as the
+    // terminal would paste them, then Enter, which omp queues behind its pending image reads.
+    // Answered with whether it went to omp.
     case "prompt":
-    case "stop": {
+    case "stop":
+    case "state": {
       const id = typeof msg.id === "string" ? msg.id : "";
+      if (msg.t === "state") {
+        send(sock, { t: "state", id, ok: true, status, idle: /(^|:)state=(idle|done)(:|$)/.test(status) });
+        return;
+      }
       const text = typeof msg.text === "string" ? msg.text : "";
+      const images = Array.isArray(msg.images) ? msg.images.filter((p): p is string => typeof p === "string" && p.startsWith("/")) : [];
       const editor = liveEditor();
-      const why = !editor ? "no_composer" : msg.t === "prompt" && !text.trim() ? "empty" : msg.t === "prompt" && editor.node.p.sendable !== true ? "not_sendable" : null;
+      const prompt = msg.t === "prompt";
+      const why = !editor
+        ? "no_composer"
+        : prompt && !text.trim() && images.length === 0
+          ? "empty"
+          : prompt && editor.node.p.sendable !== true
+            ? "not_sendable"
+            : prompt && images.length > 0 && String(editor.node.p.text ?? "") !== ""
+              ? "draft"
+              : null;
       if (why || !editor) {
         send(sock, { t: msg.t, id, ok: false, reason: why });
         return;
       }
-      sendEvent(msg.t === "prompt" ? { ev: "send", sf: editor.sf, id: editor.node.id, text } : { ev: "action", sf: editor.sf, id: editor.node.id, act: "interrupt" });
+      if (!prompt) sendEvent({ ev: "action", sf: editor.sf, id: editor.node.id, act: "interrupt" });
+      else if (images.length === 0) sendEvent({ ev: "send", sf: editor.sf, id: editor.node.id, text });
+      else {
+        for (const pasted of [...images, ...(text ? [text] : [])]) toPty(`\x1b[200~${pasted}\x1b[201~`);
+        toPty("\r");
+      }
       send(sock, { t: msg.t, id, ok: true, status });
       return;
     }
@@ -575,7 +682,10 @@ const sessionTimer = setInterval(() => {
 
 proc.exited.then((code) => {
   exited = code ?? 0;
-  passthrough = false;
+  if (passthrough) {
+    passthrough = false;
+    broadcast({ t: "passthrough", on: false, terminal: ownTerminal });
+  }
   clearInterval(sessionTimer);
   broadcast({ t: "exit", code: exited });
   try {

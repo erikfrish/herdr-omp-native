@@ -1,9 +1,8 @@
 // ─── colours ────────────────────────────────────────────────────────────────
-// Tern colours a surface from its own semantic palette, not the terminal's ANSI
-// colours. Herdr themes can be monochrome (vantablack: every ANSI colour a grey,
-// accent grey), which left every role white on black. The view keeps the theme's
-// surfaces and text but takes accent and status colours from a palette of its own
-// whenever the theme's are grey.
+// Colours come from omp's own theme (the host reads the theme omp's config names),
+// as Tern resolves every token from it, never from the terminal's ANSI colours. The
+// neutral scale (secondary text, rings, fills) is derived from the foreground over the
+// pane's background. Without an omp theme, a fixed fallback palette stands in.
 
 function rgb(hex) {
   const h = String(hex ?? "").replace("#", "");
@@ -38,42 +37,72 @@ export function mix(a, b, k) {
   return hex(x.map((v, i) => v * k + y[i] * (1 - k)));
 }
 
-const PALETTE = {
-  dark: { accent: "#6ea8fe", success: "#5fcf8e", warning: "#e8b55c", error: "#f2777a", info: "#6cc6ea", violet: "#b89cff" },
-  light: { accent: "#2f6fd6", success: "#1e9a55", warning: "#b4761a", error: "#d23f45", info: "#1a8bbd", violet: "#7b55d6" },
+/** Used when no omp theme is known. */
+const FALLBACK = {
+  dark: { accent: "#5a8cff", success: "#3ecf8e", warning: "#f5a524", error: "#ff6166", info: "#35c7e6", violet: "#b89cff", number: "#f5b54a" },
+  light: { accent: "#3d6fff", success: "#2fae74", warning: "#d98a0b", error: "#e5484d", info: "#0e89a8", violet: "#7b55d6", number: "#b25e00" },
 };
 
-/** The theme with readable semantic colours filled in. */
-export function withPalette(theme) {
+/**
+ * The Herdr theme with omp's semantic colours on it. `omp` is `{dark, light}` of
+ * `{name, colors}` as the host sends them; the one matching the pane's appearance applies.
+ * `t.omp` keeps every omp token for span tokens that name one (statusLineGitDirty, …).
+ */
+export function withPalette(theme, omp) {
   if (theme.__omp) return theme;
   const t = { ...theme, __omp: true };
-  const dark = luminance(t.background ?? "#000000") < 0.5;
-  const p = PALETTE[dark ? "dark" : "light"];
-  const fg = t.foreground ?? (dark ? "#e6e6e6" : "#1a1a1a");
-  const bg = t.background ?? (dark ? "#000000" : "#ffffff");
-  const grey = (c) => saturation(c) < 0.2;
-  if (grey(t.accent)) {
-    t.accent = p.accent;
-    t.accent_foreground = dark ? "#0b1220" : "#ffffff";
-  }
-  const near = (a, b) => Math.abs(luminance(a) - luminance(b)) < 0.08;
-  if (!t.muted || near(t.muted, fg)) t.muted = mix(fg, bg, 0.62);
-  if (!t.dim || near(t.dim, fg) || near(t.dim, t.muted)) t.dim = mix(fg, bg, 0.42);
-  t.success = p.success;
-  t.warning = p.warning;
-  t.error = p.error;
-  t.info = p.info;
-  t.violet = p.violet;
-  if (grey(t.working)) t.working = t.accent;
-  t.userBubble = mix(t.accent, bg, dark ? 0.16 : 0.1);
+  const bg = t.background ?? "#000000";
+  const dark = luminance(bg) < 0.5;
+  const tokens = (dark ? omp?.dark : omp?.light)?.colors ?? null;
+  const f = FALLBACK[dark ? "dark" : "light"];
+  const pick = (name, fallback) => (tokens?.[name] && rgb(tokens[name]) ? tokens[name] : fallback);
+  const fg = pick("text", t.foreground ?? (dark ? "#ededed" : "#1b1c20"));
+  t.foreground = fg;
+  const greyAccent = saturation(t.accent) < 0.2;
+  t.accent = pick("accent", greyAccent ? f.accent : t.accent);
+  t.accent_foreground = luminance(t.accent) > 0.5 ? "#0b0d12" : "#ffffff";
+  t.success = pick("success", f.success);
+  t.warning = pick("warning", f.warning);
+  t.error = pick("error", f.error);
+  t.info = pick("syntaxType", f.info);
+  t.violet = pick("syntaxKeyword", f.violet);
+  t.number = pick("syntaxNumber", f.number);
+  t.string = pick("syntaxString", t.success);
+  t.comment = pick("syntaxComment", null);
+  t.fn = pick("syntaxFunction", t.accent);
+  t.diffAdd = pick("toolDiffAdded", t.success);
+  t.diffDel = pick("toolDiffRemoved", t.error);
+  t.heading = pick("mdHeading", t.accent);
+  t.codeInline = pick("mdCode", t.success);
+  t.thinking = pick("thinkingText", null);
+  // The neutral scale: t/2 at 72% of the foreground, t/3 muted, t/4 dim; rings and fills at
+  // 6/9/14/22% of the foreground over the background.
+  t.secondary = mix(fg, bg, 0.72);
+  const near = (a, b) => !a || Math.abs(luminance(a) - luminance(b)) < 0.08;
+  t.muted = pick("muted", near(t.muted, fg) ? mix(fg, bg, 0.62) : t.muted);
+  t.dim = pick("dim", near(t.dim, fg) || near(t.dim, t.muted) ? mix(fg, bg, 0.42) : t.dim);
+  t.thinking = t.thinking ?? t.muted;
+  t.comment = t.comment ?? t.dim;
+  t.line1 = mix(fg, bg, 0.06);
+  t.line2 = mix(fg, bg, 0.09);
+  t.line3 = mix(fg, bg, 0.14);
+  t.line4 = mix(fg, bg, 0.22);
+  t.codeFill = mix(fg, bg, 0.03);
+  t.raisedFill = mix(fg, bg, 0.06);
+  t.border = t.line3;
+  t.hover = t.line1;
+  t.selected = t.line2;
+  t.selection = mix(t.accent, bg, dark ? 0.34 : 0.22);
+  t.userBubble = t.line2;
+  if (saturation(t.working) < 0.2) t.working = t.accent;
   // A grey ANSI palette (a monochrome theme) gets real hues for program output.
-  const ansiGrey = [1, 2, 3, 4].every((i) => grey(t[`ansi${i}`]));
-  if (ansiGrey) {
-    const hues = [null, p.error, p.success, p.warning, p.accent, p.violet, p.info];
+  if ([1, 2, 3, 4].every((i) => saturation(t[`ansi${i}`]) < 0.2)) {
+    const hues = [null, t.error, t.success, t.warning, t.accent, t.violet, t.info];
     for (let i = 1; i <= 6; i++) {
       t[`ansi${i}`] = hues[i];
       t[`ansi${i + 8}`] = mix(hues[i], "#ffffff", 0.8);
     }
   }
+  t.omp = tokens ?? {};
   return t;
 }

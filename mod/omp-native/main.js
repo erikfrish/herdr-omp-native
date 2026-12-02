@@ -12,7 +12,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, readTextFile, writeTextFile, settings, checking, setShared, nextCommand, fonts } from "herdr";
+import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
 import net from "net";
 import { Buffer } from "buffer";
 import { TspDoc, plain } from "./doc.js";
@@ -25,7 +25,9 @@ const MOD = "omp-native";
 const LOGO = `mods/${MOD}/logo.svg`;
 /** Top-level transcript entries drawn at once; older ones behind "Show earlier". */
 const WINDOW = 160;
-const COLUMN = 860;
+/** Tern's reader measure, and the composer's (measure − 144). */
+const COLUMN = 880;
+const DOCK_W = 736;
 /** Chords GPUI would use for focus traversal, sent to omp as the bytes a terminal sends. */
 const TAB_KEYS = [["tab", "omp_native_tab", "\t"], ["shift-tab", "omp_native_backtab", "\x1b[Z"]];
 
@@ -54,6 +56,46 @@ class Lines {
   }
 }
 
+function openSession(cwd, resume) {
+  run("tab.new", { name: "omp", mod: MOD, props: { id: Date.now().toString(36), cwd, ...(resume ? { resume } : {}) } });
+}
+
+/** omp's folders for a cwd's sessions: the path below home (or from /) with "/" as "-". */
+function sessionDirs(cwd, h) {
+  const abs = cwd.replace(/\/+$/, "") || "/";
+  const out = [];
+  if (abs === h) out.push("-");
+  else if (abs.startsWith(`${h}/`)) out.push(`-${abs.slice(h.length + 1).replace(/\//g, "-")}`);
+  out.push(abs.replace(/\//g, "-"));
+  return out.map((d) => `${h}/.omp/agent/sessions/${d}`);
+}
+
+/** This folder's five newest omp sessions: { path, title, at }. Read through the shell:
+ *  omp's home may differ from the app's (the lab sets OMP_NATIVE_HOME). */
+async function recentSessions(cwd) {
+  const h = (await exec("sh", ["-c", 'printf %s "${OMP_NATIVE_HOME:-$HOME}"'])).stdout.replace(/\/+$/, "");
+  for (const dir of sessionDirs(cwd, h)) {
+    const ls = await exec("sh", ["-c", 'ls -1 "$1" 2>/dev/null | grep "\\.jsonl$" | sort -r | head -5', "sh", dir]).catch(() => null);
+    const files = (ls?.stdout ?? "").split("\n").filter(Boolean);
+    const out = [];
+    for (const n of files) {
+      const path = `${dir}/${n}`;
+      const head = await exec("head", ["-c", "4000", path]).then((r) => r.stdout).catch(() => "");
+      let title = "";
+      for (const line of head.split("\n")) {
+        try {
+          const j = JSON.parse(line);
+          if (j.type === "title" && j.title) title = j.title;
+        } catch {}
+      }
+      const m = /^(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)/.exec(n);
+      out.push({ path, title: title.replace(/[\u{e000}-\u{f8ff}\u{f0000}-\u{10ffff}]/gu, "").trim() || "(untitled)", at: m ? `${m[1]} ${m[2]}:${m[3]}` : "" });
+    }
+    if (out.length) return out;
+  }
+  return [];
+}
+
 /**
  * One transcript entry as a retained child view. The session view rebuilds an entry
  * only when its node changed (its `rev`) or while it shows a running clock, so a
@@ -80,16 +122,30 @@ export default class OmpNative extends View {
       this.bar = String(p.title ?? "");
       return;
     }
+    if (p.chooser) {
+      // The launcher's dialog: a new session, or one of this folder's recent ones.
+      this.chooser = p.chooser;
+      this.fh = cx.focus_handle();
+      if (!checking()) cx.spawn(async (cx) => { await cx.sleep(30); this.fh.focus(); });
+      return;
+    }
     if (!p.id) {
       this.launcher = true;
       if (checking()) return;
       const cwd = focused()?.cwd || spaces().find((s) => s.active)?.folder || home();
-      run("tab.new", { name: "omp", mod: MOD, props: { id: Date.now().toString(36), cwd } });
-      if (p.overlay) closeOverlay(p.overlay);
+      cx.spawn(async () => {
+        const recent = await recentSessions(cwd).catch(() => []);
+        if (recent.length) {
+          openOverlay({ mod: MOD, kind: "dialog", width: 520, height: 150 + Math.min(5, recent.length) * 46, props: { chooser: { cwd, recent } } });
+        } else openSession(cwd, null);
+        if (p.overlay) closeOverlay(p.overlay);
+      });
       return;
     }
     this.id = String(p.id);
     this.cwd = p.cwd || home();
+    /** A session file to continue (the launcher's "continue" choice). */
+    this.resume = typeof p.resume === "string" ? p.resume : null;
     /** Extra omp arguments from the pane's props (`args`: ["--approval-mode", "always-ask"]). */
     this.ompArgs = Array.isArray(p.args) ? p.args.map(String) : [];
     this.surfaces = new Map(); // id → { id, mode, role, title, open, doc }
@@ -174,7 +230,7 @@ export default class OmpNative extends View {
   async startHost(cx) {
     this.phase = "starting";
     cx.notify();
-    const session = (await readTextFile(`${this.statePath}.session`).catch(() => null))?.trim();
+    const session = (await readTextFile(`${this.statePath}.session`).catch(() => null))?.trim() || this.resume;
     const [bun, omp] = await this.tools();
     const name = `omp-native-${this.id}`.slice(0, 32);
     const args = ["run", "--bg", "--json", "--no-parent", "--rm", "--name", name, "--cwd", this.cwd, "--label", `omp-native=${this.id}`,
@@ -230,7 +286,10 @@ export default class OmpNative extends View {
             console.warn("omp-native: bad message", String(e));
           }
         }
-        if (atEnd) this.follow = true;
+        if (atEnd) {
+          this.follow = true;
+          this.pageAt = null;
+        }
         this.syncEntries(cx);
         cx.notify();
       }
@@ -242,6 +301,7 @@ export default class OmpNative extends View {
       this.phase = "lost";
     }
     this.sock = null;
+    this.setPassthrough(false);
     cx.notify();
     // The host went away without omp exiting (killed, a reboot): start another, which
     // resumes the session, a few times before leaving it to the Reconnect button.
@@ -272,6 +332,7 @@ export default class OmpNative extends View {
         this.grid = m.grid ?? "";
         this.setPassthrough(!!m.passthrough, m.terminal);
         this.kitty = m.kitty ?? 0;
+        this.ompTheme = m.ompTheme ?? null;
         if (m.exited != null) {
           this.phase = "exited";
           this.exitCode = m.exited;
@@ -299,9 +360,13 @@ export default class OmpNative extends View {
         this.title = m.title;
         this.nameTab();
         return;
-      case "status":
+      case "status": {
+        const before = /state=(\w+)/.exec(this.status ?? "")?.[1];
         this.status = m.status;
+        const state = /state=(\w+)/.exec(m.status ?? "")?.[1];
+        if (state !== before && (state === "blocked" || state === "done")) this.alert(state);
         return;
+      }
       case "grid":
         this.grid = (this.grid + m.text).slice(-8000);
         return;
@@ -315,6 +380,7 @@ export default class OmpNative extends View {
         this.setPassthrough(m.on, m.terminal);
         return;
       case "exit":
+        this.setPassthrough(false);
         this.phase = "exited";
         this.exitCode = m.code;
         return;
@@ -352,16 +418,42 @@ export default class OmpNative extends View {
     const sf = this.active();
     const n = sf?.doc.get(id);
     if (!n) return div();
-    const t = withPalette(theme());
+    const t = withPalette(theme(), this.ompTheme);
     const env = this.env(sf, t);
     const el = new Renderer(env).node(n);
     const e = this.entries.get(id);
     if (e) e.ticking = env.ticking;
-    return h_flex().w_full().justify_center().px(24).child(v_flex().w_full().max_w(COLUMN).min_w(0).child(el));
+    return h_flex().w_full().justify_center().px(16).child(v_flex().w_full().max_w(COLUMN).min_w(0).child(el));
+  }
+
+  chooserEl(t) {
+    const { cwd, recent } = this.chooser;
+    const close = () => closeOverlay(props().overlay);
+    const row = (id, title, detail, onClick, primary) => h_flex().id(id).gap(10).px(12).h(40).items_center().rounded(8).cursor_pointer()
+      .when(primary, (el) => el.bg(t.solid ?? t.accent).text_color(t.solid_foreground ?? t.background))
+      .when(!primary, (el) => el.hover((s) => s.bg(t.hover)))
+      .on_click((_e, cx) => { onClick(); close(); })
+      .child(div().flex_1().min_w(0).truncate().text_size(13.5).child(title))
+      .when(!!detail, (el) => el.child(div().flex_none().text_size(11.5).font_family(settings().font_family || "JetBrains Mono").text_color(primary ? (t.solid_foreground ?? t.background) : t.dim).child(detail)));
+    return v_flex().id("chooser").size_full().p(14).gap(6).bg(t.popover ?? t.surface).text_color(t.foreground)
+      .track_focus(this.fh)
+      .on_key_down((e, cx) => { if (e.key === "enter") { openSession(cwd, null); close(); } })
+      .child(h_flex().gap(8).items_center().pb(4).child(this.logo(16)).child(div().text_size(14).font_semibold().child("omp (native)"))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(cwd)))
+      .child(row("new", "New session", "⏎", () => openSession(cwd, null), true))
+      .child(div().pt(6).text_size(11.5).text_color(t.dim).child("Continue a recent session in this folder"))
+      .children(recent.map((r, i) => row(`r${i}`, r.title, r.at, () => openSession(cwd, r.path), false)));
   }
 
   /** A terminal program owns omp's pane: show the host's terminal (it carries the program) in a window. */
   setPassthrough(on, terminal) {
+    // A window opened by an earlier build of this view (a reload drops `ptWindow`) is found
+    // again through localStorage, so it never outlives the program it shows.
+    const kept = localStorage.getItem(`pt:${this.id}`);
+    if (!this.ptWindow && kept && !on) {
+      closeOverlay(kept);
+      localStorage.removeItem(`pt:${this.id}`);
+    }
     if (on && terminal && !this.ptWindow) {
       this.ptWindow = openOverlay({
         kind: "window", key: `omp-native-pt-${this.id}`, width: 900, height: 560,
@@ -370,8 +462,10 @@ export default class OmpNative extends View {
           { type: "block", content: { terminal } },
         ] },
       });
+      localStorage.setItem(`pt:${this.id}`, this.ptWindow);
     } else if (!on && this.ptWindow) {
       closeOverlay(this.ptWindow);
+      localStorage.removeItem(`pt:${this.id}`);
       this.ptWindow = null;
       this.fh.focus();
     }
@@ -385,6 +479,23 @@ export default class OmpNative extends View {
       this.pane = pane.pane;
       this.nameTab();
     }
+  }
+
+  /** omp needs the person, or finished, while they are not looking at this tab: a toast
+   *  that brings them here, and Herdr's attention sound. */
+  alert(state) {
+    if (checking()) return;
+    const pane = this.pane ? panes().find((p) => p.pane === this.pane) : null;
+    const looking = !!appWindow()?.active && !!pane && focused()?.tab === pane.tab;
+    if (looking) return;
+    const title = (this.title || "omp").replace(/[\u{e000}-\u{f8ff}\u{f0000}-\u{10ffff}]/gu, "").trim() || "omp";
+    notify({
+      title: state === "blocked" ? `omp needs you: ${title}` : `omp finished: ${title}`,
+      body: state === "blocked" ? "Waiting for an answer or an approval." : undefined,
+      level: state === "blocked" ? "warning" : "success",
+      ...(pane ? { action: { name: "tab.select", args: { id: pane.tab } } } : {}),
+    });
+    playSound(state === "blocked" ? "blocked" : "done");
   }
 
   /** Names the tab after omp's session title, unless someone gave the tab a name of their own. */
@@ -475,6 +586,7 @@ export default class OmpNative extends View {
     }
     const m = e.modifiers ?? {};
     const key = String(e.key).toLowerCase();
+    if (this.edSel && this.editSelectionKey(e, cx)) return;
     // With text selected in the transcript, ctrl+c (and ctrl+shift+c) copies it, as in a GUI.
     if (m.control && !m.alt && key === "c" && this.selection) {
       cx.write_to_clipboard(this.selection);
@@ -487,6 +599,12 @@ export default class OmpNative extends View {
       const text = m.shift ? cx.read_from_clipboard() : null;
       if (m.shift && !text) return;
       this.send({ t: "in", data: m.shift ? pasteBytes(text) : "\x16" });
+      cx.stop_propagation();
+      return;
+    }
+    // PgUp/PgDn page the transcript while the composer has the caret and nothing floats
+    // over it (a chat's message field pages its history, as in Tern).
+    if ((key === "pageup" || key === "pagedown") && !m.control && !m.alt && !m.shift && this.pageTranscript(key === "pageup", cx)) {
       cx.stop_propagation();
       return;
     }
@@ -513,6 +631,61 @@ export default class OmpNative extends View {
     this.entries?.clear();
   }
 
+  /** Keys over a selection in omp's editor: typing, deletion, cut and copy replace or read
+   *  it through `edit` events; other keys drop it and go on as usual. */
+  editSelectionKey(e, cx) {
+    const sel = this.edSel;
+    const sf = this.active();
+    const node = sf?.doc.get(sel.id);
+    const text = String(node?.p.text ?? "");
+    if (!node || text.length !== sel.len) {
+      this.edSel = null;
+      return false;
+    }
+    const m = e.modifiers ?? {};
+    const key = String(e.key).toLowerCase();
+    const replace = (s) => {
+      this.emit(sf, { ev: "edit", id: sel.id, from: sel.from, to: sel.to, text: s, cursor: sel.from + s.length, len: text.length });
+      this.edSel = null;
+      cx.stop_propagation();
+      cx.notify();
+      return true;
+    };
+    if (m.control && !m.alt && (key === "c" || key === "x")) {
+      cx.write_to_clipboard(text.slice(sel.from, sel.to));
+      if (key === "x") return replace("");
+      cx.stop_propagation();
+      return true;
+    }
+    if (!m.control && !m.alt && (key === "backspace" || key === "delete")) return replace("");
+    if (!m.control && !m.alt && !m.platform && typeof e.key_char === "string" && e.key_char.length && key !== "enter" && key !== "tab" && key !== "escape") {
+      return replace(e.key_char);
+    }
+    this.edSel = null;
+    cx.notify();
+    return false;
+  }
+
+  pageTranscript(up, cx) {
+    const sf = this.active();
+    const doc = sf?.doc;
+    const focus = doc?.focus ? doc.get(doc.focus) : null;
+    let inDock = false;
+    for (let p = focus; p; p = p.parent) if (p.id === "dock") inDock = true;
+    if (!inDock || (doc.region("layer")?.c ?? []).some((c) => !c.p.hidden)) return false;
+    // Rows: [earlier?] entries… end. Step a few entries; scroll_to_item reveals with the least movement.
+    const count = this.rowCount ?? 0;
+    if (!count) return true;
+    const last = count - 1;
+    this.pageAt = Math.max(0, Math.min(last, (this.pageAt ?? last) + (up ? -3 : 3)));
+    if (this.pageAt >= last) {
+      this.pageAt = null;
+      this.follow = true;
+    } else this.mainScroll.scroll_to_item(this.pageAt);
+    cx.notify();
+    return true;
+  }
+
   restart(cx) {
     this.dropEntries();
     this.surfaces.clear();
@@ -524,7 +697,7 @@ export default class OmpNative extends View {
   // ─── drawing ─────────────────────────────────────────────────────────────
 
   logo(size) {
-    const t = withPalette(theme());
+    const t = withPalette(theme(), this.ompTheme);
     return svg(LOGO).size(size).flex_none().text_color(t.foreground);
   }
 
@@ -539,6 +712,7 @@ export default class OmpNative extends View {
       now: Date.now(),
       focused: this.fh.is_focused(),
       folds: this.folds,
+      omp: this.ompTheme,
       ticking: false,
       cellScale: 1,
       emit: (ev) => view.emit(sf, ev),
@@ -551,7 +725,16 @@ export default class OmpNative extends View {
       // Opened from inside a retained entry, whose cx redraws only that entry: a shared
       // value change redraws the session view too.
       openMenu: (id, items) => { view.menu = { sf: sf.id, id, items, at: view.pointer }; setShared("omp-native.menu", Date.now()); },
-      select: (text) => { view.selection = text || null; },
+      // Two selections: transcript text (`text`, from markdown) and a range in omp's editor.
+      select: (idOrText, from, to, len, cx) => {
+        if (from === undefined) {
+          view.selection = idOrText || null;
+          return;
+        }
+        view.edSel = idOrText && to > from ? { id: idOrText, from, to, len } : null;
+        cx?.notify();
+      },
+      selection: (id, len) => (view.edSel && view.edSel.id === id && view.edSel.len === len ? view.edSel : null),
       picker: (n, R) => drawPicker(n, R, this.sheetEnv(R)),
       prefs: (n, R) => drawPrefs(n, R, this.sheetEnv(R)),
     };
@@ -572,8 +755,9 @@ export default class OmpNative extends View {
   }
 
   render(cx) {
-    const t = withPalette(theme());
+    const t = withPalette(theme(), this.ompTheme);
     if (this.launcher) return div();
+    if (this.chooser) return this.chooserEl(t);
     if (this.bar != null) {
       return h_flex().size_full().px(12).items_center().gap(8).bg(t.chrome ?? t.surface).border_b(1).border_color(t.border).text_size(12).text_color(t.muted)
         .child(this.logo(14)).child(div().truncate().child(this.bar));
@@ -605,7 +789,7 @@ export default class OmpNative extends View {
     const items = (main?.c ?? []).filter((c) => !c.p.hidden && c.k !== "toast");
     const from = Math.max(0, items.length - this.windowSize);
     const shown = items.slice(from);
-    const center = (el, key) => h_flex().id(key).w_full().justify_center().px(24).child(v_flex().w_full().max_w(COLUMN).min_w(0).child(el));
+    const center = (el, key) => h_flex().id(key).w_full().justify_center().px(16).child(v_flex().w_full().max_w(COLUMN).min_w(0).child(el));
     const screen = sf.mode === "screen";
     const rows = [];
     if (from > 0) {
@@ -618,7 +802,8 @@ export default class OmpNative extends View {
       rows.push(e ? e.entity : center(R.node(c), `row-${c.id}`));
     }
     rows.push(div().id("row-end").h(screen ? 12 : 20));
-    const mainEl = v_flex().id("main").flex_1().min_h(0).w_full().gap(14).pt(screen ? 12 : 28).overflow_y_scroll().track_scroll(this.mainScroll)
+    this.rowCount = rows.length;
+    const mainEl = v_flex().id("main").flex_1().min_h(0).w_full().gap(20).pt(screen ? 12 : 24).overflow_y_scroll().track_scroll(this.mainScroll)
       .children(rows);
     if (this.follow) {
       this.mainScroll.scroll_to_item(rows.length - 1);
@@ -641,8 +826,8 @@ export default class OmpNative extends View {
     }
     const dockKids = (dock?.c ?? []).filter((c) => !c.p.hidden);
     const dockEl = dockKids.length || docked.length
-      ? h_flex().id("dock").w_full().justify_center().px(24).pb(14).pt(6)
-        .child(v_flex().w_full().max_w(COLUMN).min_w(0).gap(6)
+      ? h_flex().id("dock").w_full().justify_center().px(16).pb(10).pt(8)
+        .child(v_flex().w_full().max_w(DOCK_W).min_w(0).gap(6)
           .children(docked.map((c) => div().w_full().max_h(320).child(R.node(c))))
           .children(dockKids.map((c) => R.node(c))))
       : null;
