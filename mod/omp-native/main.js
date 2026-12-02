@@ -751,8 +751,8 @@ export default class OmpNative extends View {
     const key = String(e.key).toLowerCase();
     if (this.edSel && this.editSelectionKey(e, cx)) return;
     // With text selected in the transcript, ctrl+c (and ctrl+shift+c) copies it, as in a GUI.
-    if (m.control && !m.alt && key === "c" && this.selection) {
-      cx.write_to_clipboard(this.selection);
+    if (m.control && !m.alt && key === "c" && this.liveSelection()) {
+      cx.write_to_clipboard(this.selection.text);
       cx.stop_propagation();
       return;
     }
@@ -792,6 +792,16 @@ export default class OmpNative extends View {
       ENTRIES.delete(`${this.id}:${id}`);
     }
     this.entries?.clear();
+    this.selection = null;
+  }
+
+  /** The transcript selection, while the text it was made in is still there: a selection
+   *  in a node that went (a snapshot, /clear, a restart) must not keep taking Ctrl+C. */
+  liveSelection() {
+    const s = this.selection;
+    if (s && this.surfaces.get(s.sf)?.doc.get(s.node)) return s;
+    this.selection = null;
+    return null;
   }
 
   /** Keys over a selection in omp's editor: typing, deletion, cut and copy replace or read
@@ -883,21 +893,33 @@ export default class OmpNative extends View {
       cellScale: 1,
       emit: (ev) => view.emit(sf, ev),
       copy: (text, cx) => cx?.write_to_clipboard(text),
-      open: (url) => { exec("xdg-open", [url]).catch(() => {}); },
+      // GPUI opens absolute http(s) URLs only: a model's link can't hand a file:, smb: or
+      // .desktop URI to whatever the desktop registered for it.
+      open: (url, cx) => {
+        try {
+          cx?.open_url(String(url));
+        } catch {}
+      },
       toggle: (id, value, base, cx) => { view.folds.set(id, { value, base }); cx?.notify(); },
       blob: (id) => view.blobs.get(id) ?? null,
       logo: (size) => view.logo(size),
       focusView: () => view.fh.focus(),
       // Opened from inside a retained entry, whose cx redraws only that entry: a shared
       // value change redraws the session view too.
-      openMenu: (id, items) => { view.menu = { sf: sf.id, id, items, at: view.pointer }; setShared("omp-native.menu", Date.now()); },
-      // Two selections: transcript text (`text`, from markdown) and a range in omp's editor.
-      select: (idOrText, from, to, len, cx) => {
-        if (from === undefined) {
-          view.selection = idOrText || null;
-          return;
-        }
-        view.edSel = idOrText && to > from ? { id: idOrText, from, to, len } : null;
+      // A menu's items run like the node's own actions (copy, open, toggle, name=value);
+      // Copy is always there for a node with text, as in Tern.
+      openMenu: (node, items) => {
+        const copyable = node.p.href ?? node.p.text ?? node.p.spans ?? node.p.label;
+        const all = copyable && !items.some((it) => (typeof it === "string" ? it : it?.id) === "copy") ? [...items, "-", { id: "copy", label: "Copy" }] : items;
+        view.menu = { sf: sf.id, id: node.id, node, items: all, at: view.pointer };
+        setShared("omp-native.menu", Date.now());
+      },
+      // Two selections: transcript text (`selectText`, from markdown) and a range in omp's editor.
+      selectText: (text, node) => {
+        view.selection = text ? { text, sf: sf.id, node } : null;
+      },
+      select: (id, from, to, len, cx) => {
+        view.edSel = id && to > from ? { id, from, to, len } : null;
         cx?.notify();
       },
       selection: (id, len) => (view.edSel && view.edSel.id === id && view.edSel.len === len ? view.edSel : null),
@@ -1080,11 +1102,11 @@ export default class OmpNative extends View {
           return h_flex().id(`mi-${i}`).gap(8).px(10).h(28).items_center().rounded(6).text_size(13).cursor_pointer()
             .when(!!o.danger, (el) => el.text_color(t.ansi1 ?? t.blocked)).hover((s) => s.bg(t.hover))
             .child(div().flex_1().child(o.label ?? o.id)).when(!!o.detail, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(o.detail)))
-            .on_click((_e, cx) => {
+            .on_click((e, cx) => {
               cx.stop_propagation();
-              const id = this.menu.id;
+              const node = this.menu.node;
               this.menu = null;
-              this.emit(sf, { ev: "action", id, act: o.id });
+              new Renderer(this.env(sf, t)).run(node, o.id, e, cx);
               cx.notify();
             });
         })));

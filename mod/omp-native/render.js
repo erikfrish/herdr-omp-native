@@ -46,9 +46,9 @@ const KEYCAP = { enter: "⏎", escape: "esc", esc: "esc", tab: "⇥", shift: "�
 export class Renderer {
   /**
    * env: { t (theme), mono (font), nerd (icon font or null), sf, doc, emit(ev),
-   *        copy(text), open(url), folds (Map), toggle(id, collapsed), blob(id),
+   *        copy(text, cx), open(url, cx), folds (Map), toggle(id, collapsed), blob(id),
    *        focused (the view has the keyboard), now, logo, notify(),
-   *        menu, openMenu(id, items) }
+   *        menu, openMenu(node, items) }
    */
   constructor(env) {
     this.e = env;
@@ -201,7 +201,7 @@ export class Renderer {
     if (menu.length) {
       el = el.on_mouse_down("right", (e, cx) => {
         cx.stop_propagation();
-        this.e.openMenu(n.id, menu, e.position);
+        this.e.openMenu(n, menu);
         cx.notify();
       });
     }
@@ -235,7 +235,7 @@ export class Renderer {
       return;
     }
     if (name === "open") {
-      if (n.p.href) env.open(n.p.href);
+      if (n.p.href) env.open(n.p.href, cx);
       return;
     }
     if (name === "select" || name === "activate") {
@@ -420,8 +420,8 @@ export class Renderer {
     const text = String(n.p.text ?? "");
     if (!text) return div();
     return TextView.markdown(`md-${n.id}`, text).selectable(true).text_size(14).w_full()
-      .on_link_click((url, cx) => this.e.open(url))
-      .on_selection_change((sel, cx) => this.e.select(sel?.text ?? null));
+      .on_link_click((url, cx) => this.e.open(url, cx))
+      .on_selection_change((sel, cx) => this.e.selectText(sel?.text ?? null, n.id));
   }
 
   k_math(n) {
@@ -528,7 +528,7 @@ export class Renderer {
           if (s.italic) el = el.italic();
           if (s.underline || s.href) el = el.underline();
           if (s.strike) el = el.line_through();
-          if (s.href) el = el.cursor_pointer().on_click(() => this.e.open(s.href));
+          if (s.href) el = el.cursor_pointer().on_click((_e, cx) => this.e.open(s.href, cx));
           return el;
         }))));
   }
@@ -560,7 +560,7 @@ export class Renderer {
     const img = image(path).rounded(6).w(Math.round(w * k)).h(Math.round(h * k));
     const el = v_flex().id(`img-${n.id}`).flex_none().gap(4).child(img)
       .when(caption.length > 0, (x) => x.child(div().text_size(11.5).text_color(this.t.dim).children(caption.map((c) => this.node(c)))));
-    return this.act(n, p.href ? el.cursor_pointer() : el, p.href ? { click: () => this.e.open(p.href) } : {});
+    return this.act(n, p.href ? el.cursor_pointer() : el, p.href ? { click: (cx) => this.e.open(p.href, cx) } : {});
   }
 
   k_media(n) {
