@@ -12,6 +12,7 @@ import { v_flex, h_flex, TextView } from "gpui-base";
 import { parseAnsi } from "./ansi.js";
 import { plain } from "./doc.js";
 
+const COLUMN_W = 800;
 const GAP = { none: 0, xs: 2, sm: 6, md: 10, lg: 16 };
 const SPIN = {
   dots: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
@@ -480,12 +481,17 @@ export class Renderer {
     if (p.builtin === "omp") return this.e.logo(p.w ? Math.min(64, p.w / 2) : 48);
     const path = p.blob ? this.e.blob(p.blob) : null;
     if (!path) return div().text_size(12).text_color(this.t.dim).child(p.alt ?? "image");
-    let el = image(path).rounded(6);
-    const scale = 1 / (this.e.cellScale ?? 1);
-    if (p.w) el = el.w(Math.min(p.w * scale, 720));
-    if (p.h) el = el.h(p.h * scale);
-    if (!p.w && !p.h) el = el.max_w(720).max_h(480);
-    return this.act(n, el);
+    // `w`/`h` are the picture's own pixels: fit them in the column, thumbnails smaller.
+    const thumb = String(p.role ?? "").includes("reads");
+    const [mw, mh] = thumb ? [360, 200] : [COLUMN_W, 480];
+    const w = p.w || mw;
+    const h = p.h || mh;
+    const k = Math.min(1, mw / w, mh / h);
+    const caption = n.c.filter((c) => !c.p.hidden);
+    const img = image(path).rounded(6).w(Math.round(w * k)).h(Math.round(h * k));
+    const el = v_flex().id(`img-${n.id}`).flex_none().gap(4).child(img)
+      .when(caption.length > 0, (x) => x.child(div().text_size(11.5).text_color(this.t.dim).children(caption.map((c) => this.node(c)))));
+    return this.act(n, p.href ? el.cursor_pointer() : el, p.href ? { click: () => this.e.open(p.href) } : {});
   }
 
   k_media(n) {
