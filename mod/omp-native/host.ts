@@ -104,6 +104,8 @@ const proc = Bun.spawn(command, {
     cols,
     rows,
     data(_term, data) {
+      // While a terminal program owns the pane, its bytes go to our own terminal as they are.
+      if (passthrough) process.stdout.write(data);
       for (const m of parser.push(data)) onOutput(m);
     },
   },
@@ -112,6 +114,46 @@ const proc = Bun.spawn(command, {
 function toPty(s: string) {
   if (exited !== null) return;
   proc.terminal!.write(s);
+}
+
+// ─── passthrough ────────────────────────────────────────────────────────────
+// When omp hands its pane to a terminal program (a `suspend`, or no open surface while
+// omp runs: `!` interactive commands, Ctrl+G $EDITOR), that program needs a real
+// terminal. Ours is one: herdr-core's terminal running this host. Its output goes there
+// raw, its keys come back from there, and the view shows that terminal meanwhile.
+let passthrough = false;
+const ownTerminal = process.env.HC_TERMINAL_ID ?? null;
+
+function gridOwned(): boolean {
+  if (!surfacesSeen || exited !== null) return false;
+  const live = [...surfaces.values()].filter((s) => s.open);
+  return live.length === 0 || live.some((s) => s.doc.suspended);
+}
+
+function updatePassthrough() {
+  const on = gridOwned();
+  if (on === passthrough) return;
+  passthrough = on;
+  if (on) {
+    process.stdout.write("\x1b[2J\x1b[H");
+    const c = process.stdout.columns || cols;
+    const r = process.stdout.rows || rows;
+    proc.terminal?.resize(c, r);
+  } else {
+    proc.terminal?.resize(cols, rows);
+    process.stdout.write("\x1b[2J\x1b[H");
+  }
+  broadcast({ t: "passthrough", on, terminal: ownTerminal });
+}
+
+if (process.stdin.isTTY) {
+  process.stdin.setRawMode(true);
+  process.stdin.on("data", (d: Buffer) => {
+    if (passthrough) toPty(d.toString("utf8"));
+  });
+  process.on("SIGWINCH", () => {
+    if (passthrough) proc.terminal?.resize(process.stdout.columns || cols, process.stdout.rows || rows);
+  });
 }
 
 function sendEvent(ev: Record<string, unknown>) {
@@ -126,7 +168,16 @@ function reply(r: Record<string, unknown>) {
 
 type Json = Record<string, unknown>;
 
+const PROBES = new Set(["da1", "da2", "osc10", "osc11", "dsr", "decrqm", "kitty"]);
+
+// The kitty keyboard protocol's flag stack. The view encodes keys for flag 1
+// (disambiguate escape codes) only, so that is all a push can turn on.
+const kittyStack: number[] = [];
+const kittyFlags = () => kittyStack[kittyStack.length - 1] ?? 0;
+
 function onOutput(m: OutMsg) {
+  // In passthrough our terminal (herdr-core) answers the program's probes itself.
+  if (passthrough && PROBES.has(m.type)) return;
   switch (m.type) {
     case "tsp":
       onTsp(m.verb, m.params, m.body);
@@ -149,6 +200,23 @@ function onOutput(m: OutMsg) {
     case "decrqm":
       toPty(`\x1b[?${m.mode};0$y`);
       return;
+    case "kitty": {
+      if (m.op === "query") {
+        toPty(`\x1b[?${kittyFlags()}u`);
+        return;
+      }
+      if (m.op === "push") kittyStack.push(m.flags & 1);
+      else if (m.op === "pop") kittyStack.splice(Math.max(0, kittyStack.length - Math.max(1, m.flags)));
+      else {
+        const cur = kittyFlags();
+        const want = m.flags & 1;
+        const next = m.mode === 2 ? cur | want : m.mode === 3 ? cur & ~want : want;
+        if (kittyStack.length) kittyStack[kittyStack.length - 1] = next;
+        else kittyStack.push(next);
+      }
+      broadcast({ t: "keys", kitty: kittyFlags() });
+      return;
+    }
     case "title":
       title = m.text;
       // Pass it on to our own terminal (herdr-core), so its title shows omp's.
@@ -207,6 +275,7 @@ function onTsp(verb: string, params: Record<string, string>, body: string) {
         // Close dropped the live-only regions; the program adds them again.
         for (const r of ["dock", "layer"]) if (old.doc.get(r)) old.doc.applyOp(["del", r]);
         broadcast({ t: "o", sf: surfaceWire(old) });
+        updatePassthrough();
         return;
       }
       const mode = value.mode === "screen" ? "screen" : "inline";
@@ -220,11 +289,13 @@ function onTsp(verb: string, params: Record<string, string>, body: string) {
       surfacesSeen = true;
       broadcast({ t: "o", sf: surfaceWire(s) });
       sendEvent({ ev: "resize", sf: id, cols, cell: { w: 8, h: 17 }, visible: true });
+      updatePassthrough();
       return;
     }
     case "x": {
       const s = surfaces.get(String(value.id));
       if (s) closeSurface(s, value.keep !== false);
+      updatePassthrough();
       return;
     }
     case "f": {
@@ -237,6 +308,7 @@ function onTsp(verb: string, params: Record<string, string>, body: string) {
       s.seq = seq;
       broadcast({ t: "f", sf: s.id, s: seq, ops: value.ops });
       sendEvent({ ev: "ack", sf: s.id, s: seq });
+      updatePassthrough();
       return;
     }
     default:
@@ -300,6 +372,9 @@ function snapshot() {
     exited,
     cols,
     grid: gridTail,
+    passthrough,
+    terminal: ownTerminal,
+    kitty: kittyFlags(),
   };
 }
 
@@ -352,7 +427,7 @@ function onClientLine(sock: Socket<ClientData>, line: string) {
       if (c === cols && r === rows) return;
       cols = c;
       rows = r;
-      proc.terminal!.resize(cols, rows);
+      if (!passthrough) proc.terminal!.resize(cols, rows);
       for (const s of surfaces.values()) if (s.open) sendEvent({ ev: "resize", sf: s.id, cols, cell: { w: 8, h: 17 }, visible: true });
       return;
     }
@@ -474,6 +549,7 @@ const sessionTimer = setInterval(() => {
 
 proc.exited.then((code) => {
   exited = code ?? 0;
+  passthrough = false;
   clearInterval(sessionTimer);
   broadcast({ t: "exit", code: exited });
   try {

@@ -11,6 +11,7 @@ export type OutMsg =
   | { type: "osc11" }
   | { type: "dsr" }
   | { type: "decrqm"; mode: string }
+  | { type: "kitty"; op: "query" | "push" | "pop" | "set"; flags: number; mode: number }
   | { type: "title"; text: string }
   | { type: "status"; text: string }
   | { type: "clipboard"; text: string }
@@ -117,6 +118,12 @@ export class OutputParser {
         } else if (final === "p" && /^\?\d+\$$/.test(params)) {
           flush();
           out.push({ type: "decrqm", mode: params.slice(1, -1) });
+        } else if (final === "u" && /^[?><=]/.test(params)) {
+          // kitty keyboard protocol: `?u` query, `>Nu` push, `<Nu` pop, `=N;Mu` set.
+          flush();
+          const [a, b] = params.slice(1).split(";").map((x) => Number(x) || 0);
+          const op = params[0] === "?" ? "query" : params[0] === ">" ? "push" : params[0] === "<" ? "pop" : "set";
+          out.push({ type: "kitty", op, flags: a ?? 0, mode: b || 1 });
         } else if (final === "H" || final === "J" || final === "K") {
           // Cursor homing and erases separate grid lines.
           if (text && !text.endsWith("\n")) text += "\n";

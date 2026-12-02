@@ -231,7 +231,7 @@ export function drawPrefs(n, R, env) {
   const t = R.t;
   const p = n.p;
   const emit = (ev) => env.emit({ id: n.id, ...ev });
-  const pages = v_flex().flex_none().w(200).py(8).gap(1).border_r(1).border_color(t.border).overflow_y_scroll()
+  const pages = v_flex().flex_none().w(168).py(8).gap(1).border_r(1).border_color(t.border).overflow_y_scroll()
     .children((p.pages ?? []).map((pg) => {
       const on = pg.id === p.page;
       return h_flex().id(`pp-${pg.id}`).mx(6).px(8).h(28).gap(8).items_center().rounded(6).text_size(13)
@@ -308,12 +308,12 @@ export function drawPrefs(n, R, env) {
       .child(div().pb(4).text_size(12).font_semibold().text_color(t.muted).child(sec.title))
       .children((sec.rows ?? []).map((row) => {
         const focus = p.focus === row.id;
-        return h_flex().id(`pr-${row.id}`).gap(14).items_center().px(10).py(8).rounded(8).min_w(0)
+        return h_flex().id(`pr-${row.id}`).flex_wrap().gap(14).items_center().px(10).py(8).rounded(8).min_w(0)
           .when(focus, (el) => el.bg(t.selected ?? t.hover))
           .when(!row.disabled, (el) => el.cursor_pointer().hover((s) => s.bg(focus ? t.selected ?? t.hover : t.hover))
             .on_click((e, cx) => emit({ ev: e.click_count >= 2 ? "activate" : "select", item: row.id })))
           .when(!!row.disabled, (el) => el.opacity(0.5).tooltip(row.disabled))
-          .child(v_flex().flex_1().min_w(0).gap(1)
+          .child(v_flex().flex_1().min_w(180).gap(1)
             .child(h_flex().gap(6).items_center().child(div().text_size(13.5).child(row.label))
               .when(!!row.changed, (x) => x.child(div().w(6).h(6).rounded(3).bg(t.accent).tooltip(row.defaultLabel ? `Default: ${row.defaultLabel}` : "Changed"))))
             .when(!!row.hint, (x) => x.child(div().text_size(12).text_color(t.muted).child(row.hint)))

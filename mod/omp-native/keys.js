@@ -14,11 +14,20 @@ function modParam(m) {
   return 1 + (m.shift ? 1 : 0) + (m.alt ? 2 : 0) + (m.control ? 4 : 0);
 }
 
-export function keyBytes(e) {
+/**
+ * `kitty`: the program's kitty keyboard flags. With flag 1 (disambiguate) Esc and
+ * modified keys become `CSI code ; mods u`, so Ctrl+Enter, Shift+Enter, Alt+letter and
+ * Esc are distinct; cursor and function keys keep their xterm forms.
+ */
+export function keyBytes(e, kitty = 0) {
   const m = e.modifiers ?? {};
   const key = String(e.key ?? "").toLowerCase();
   if (m.platform) return null; // Super/Cmd chords are the app's
   const mp = modParam(m);
+  if (kitty & 1) {
+    const k = kittyBytes(key, e.key_char, m, mp);
+    if (k !== undefined) return k;
+  }
   if (key in ARROWS) {
     const f = ARROWS[key];
     return mp > 1 ? `${CSI}1;${mp}${f}` : `${CSI}${f}`;
@@ -53,6 +62,22 @@ export function keyBytes(e) {
   if (typeof ch === "string" && ch.length > 0) return alt + ch;
   if (m.alt && key.length === 1) return alt + (m.shift ? key.toUpperCase() : key);
   return null;
+}
+
+const KITTY_CODE = { escape: 27, enter: 13, tab: 9, backspace: 127, space: 32 };
+
+/** The flag-1 kitty form of a key, or undefined to use the legacy one. */
+function kittyBytes(key, ch, m, mp) {
+  if (key === "escape") return mp > 1 ? `${CSI}27;${mp}u` : `${CSI}27u`;
+  if (key in KITTY_CODE) {
+    if (mp === 1) return undefined; // plain Enter, Tab, Backspace, Space stay as typed
+    if (m.control && m.shift && key !== "enter" && key !== "tab") return null;
+    return `${CSI}${KITTY_CODE[key]};${mp}u`;
+  }
+  if (!(m.control || m.alt)) return undefined; // text (Shift included) is sent as text
+  if (key.length !== 1) return undefined; // cursor and function keys: xterm forms
+  if (m.control && m.shift && /^[a-z]$/.test(key)) return null; // Herdr's chords
+  return `${CSI}${key.codePointAt(0)};${mp}u`;
 }
 
 /** Text pasted as a terminal does with bracketed paste on. */

@@ -8,7 +8,7 @@
 // `new Renderer(env).node(n)`.
 
 import { div, image } from "gpui-kit";
-import { v_flex, h_flex, TextView } from "gpui-base";
+import { v_flex, h_flex, TextView, HoverCard } from "gpui-base";
 import { parseAnsi } from "./ansi.js";
 import { plain } from "./doc.js";
 
@@ -167,8 +167,8 @@ export class Renderer {
   /** Wires a node's `actions` (click, dblclick, menu/hold) and tooltip onto `el`. */
   act(n, el, extra = {}) {
     const a = n.p.actions;
-    // A hovercard (a node tree shown on hover) reads as its text in a tooltip.
-    const tip = n.p.title && typeof n.p.title === "string" ? n.p.title : n.p.hovercard ? cardText(n.p.hovercard) : "";
+    // A hovercard replaces the title tooltip (node() wraps the element in it).
+    const tip = n.p.title && typeof n.p.title === "string" && !n.p.hovercard ? n.p.title : "";
     if (tip && n.k !== "tool" && n.k !== "picker") el = el.tooltip(tip);
     if (!a && !extra.click) return el;
     const click = extra.click ?? (a?.click ? (cx, e) => this.run(n, a.click, e, cx) : null);
@@ -183,9 +183,10 @@ export class Renderer {
       });
     }
     if (menu.length) {
-      el = el.on_mouse_down("right", (_e, cx) => {
+      el = el.on_mouse_down("right", (e, cx) => {
         cx.stop_propagation();
-        this.e.openMenu(n.id, menu);
+        this.e.openMenu(n.id, menu, e.position);
+        cx.notify();
       });
     }
     return el;
@@ -251,9 +252,25 @@ export class Renderer {
       el = div().text_size(11).text_color(this.tone("error")).child(`${n.k}#${n.id}: ${e?.message ?? e}`);
     }
     if (n.p.grow) el = el.flex_grow(Number(n.p.grow) || 1);
+    if (n.p.hovercard && typeof n.p.hovercard === "object") el = this.hovercard(n, el);
     if (n.p.mark === "drop") el = el.opacity(0.45);
     if (n.p.mark === "pick") el = el.bg(this.t.selection ?? this.t.selected).rounded(4);
     return el;
+  }
+
+  /** A floating card shown while the pointer rests on the node: the prop's node tree, drawn here. */
+  hovercard(n, el) {
+    let i = 0;
+    const mount = (w, parent) => {
+      const node = { id: `${n.id}~hc${i++}`, k: String(w.k), p: w.p ?? {}, c: [], parent, seen: n.seen };
+      node.c = (w.c ?? []).map((c) => mount(c, node));
+      return node;
+    };
+    const root = mount(n.p.hovercard, null);
+    const wide = root.k === "md";
+    return HoverCard.new(`hc-${n.id}`).anchor("top_left").open_delay(350).trigger(el)
+      .content(v_flex().id(`hcc-${n.id}`).w(wide ? 520 : 340).max_h(420).overflow_y_scroll().p(12).gap(8).rounded(10)
+        .bg(this.t.popover ?? this.t.surface).border_1().border_color(this.t.border).shadow_lg().child(this.node(root)));
   }
 
   k_unknown(n) {
@@ -741,7 +758,21 @@ export class Renderer {
       const at = offset;
       offset += pc.w.length;
       const d = decor.find((x) => at >= x.from && at < x.to);
-      let el = div().flex_none().whitespace_nowrap().child(pc.w.replace(/ /g, "\u00a0"));
+      let el = div().id(`w${at}`).flex_none().whitespace_nowrap().child(pc.w.replace(/ /g, "\u00a0"));
+      // A click in the focused field places omp's caret there (an `edit` event that only
+      // moves it): the nearest character boundary, by where in the word the press landed.
+      if (focused && !p.readonly) {
+        const word = pc.w;
+        el = el.on_mouse_down("left", (e, cx) => {
+          const w = e.bounds?.width || 1;
+          const frac = Math.max(0, Math.min(1, (e.local_position?.x ?? 0) / w));
+          let to = at + Math.round(frac * word.length);
+          if (to > at && to < at + word.length && /[\udc00-\udfff]/.test(text[to])) to--;
+          if (to !== cursor || anchor != null) this.e.emit({ ev: "edit", id: n.id, from: to, to, text: "", cursor: to, len: text.length });
+          this.e.focusView();
+          cx.stop_propagation();
+        });
+      }
       if (d) el = this.styled(el, d.st, size);
       if (pc.sel) el = el.bg(t.selection ?? t.selected);
       lines[lines.length - 1].push(el);
@@ -1074,7 +1105,7 @@ export class Renderer {
           : div().text_size(12).font_family(this.e.mono).text_color(t.dim).child(plain(x.p.spans ?? x.p.text))));
       }))))
       .children(rest.map((c) => c.p.role === "omp.welcome.tip"
-        ? h_flex().gap(8).items_center().max_w(560).text_color(t.muted).children(c.c.map((x) => x.k === "icon" ? this.icon(x.p.name, t.dim) : div().text_size(13).text_color(t.muted).child(plain(x.p.spans ?? x.p.text ?? ""))))
+        ? h_flex().gap(8).items_center().max_w(560).text_color(t.muted).children(c.c.map((x) => x.k === "icon" ? this.icon(x.p.name, t.dim) : this.text(x.p.spans ?? String(x.p.text ?? ""), { size: 13 }).text_color(t.muted)))
         : this.node(c)));
   }
 
@@ -1096,21 +1127,6 @@ export class Renderer {
     return v_flex().w_full().gap(10).px(16).py(14).rounded(12).border_1().border_color(t.accent).bg(t.surface ?? t.background)
       .children(this.children(n));
   }
-}
-
-/** The text of a hovercard tree, line by line. */
-function cardText(w) {
-  const lines = [];
-  const walk = (x) => {
-    if (!x || typeof x !== "object") return;
-    const p = x.p ?? {};
-    const own = p.text != null ? String(p.text) : p.spans ? plain(p.spans) : p.head != null ? plain(p.head) : p.label != null ? plain(p.label) : "";
-    if (own) lines.push(own);
-    if (Array.isArray(p.items)) for (const it of p.items) if (it?.k != null) lines.push(`${plain(it.k)}: ${plain(it.v)}`);
-    for (const c of x.c ?? []) walk(c);
-  };
-  walk(w);
-  return lines.join("\n").slice(0, 600);
 }
 
 export function dur(ms) {

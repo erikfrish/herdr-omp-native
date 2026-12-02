@@ -12,7 +12,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { hc, exec, run, theme, props, closeOverlay, appHome, home, focused, spaces, readTextFile, writeTextFile, settings, checking, nextCommand, fonts } from "herdr";
+import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, readTextFile, writeTextFile, settings, checking, nextCommand, fonts } from "herdr";
 import net from "net";
 import { Buffer } from "buffer";
 import { TspDoc, plain } from "./doc.js";
@@ -57,6 +57,10 @@ class Lines {
 export default class OmpNative extends View {
   init(_props, cx) {
     const p = props() ?? {};
+    if (p.bar) {
+      this.bar = String(p.title ?? "");
+      return;
+    }
     if (!p.id) {
       this.launcher = true;
       if (checking()) return;
@@ -94,6 +98,9 @@ export default class OmpNative extends View {
     const nerd = fonts().find((f) => /^Symbols Nerd Font/.test(f)) ?? fonts().find((f) => /Nerd Font Mono$/.test(f)) ?? fonts().find((f) => /Nerd Font/.test(f));
     this.nerd = nerd ?? null;
     if (checking()) return;
+    // A copy starts when its tab first shows: alone in the shown tab, the pane is this one.
+    const here = panes().filter((x) => x.mod === MOD && x.tab === focused()?.tab);
+    if (here.length === 1) this.pane = here[0].pane;
     // Tab and Shift+Tab move GPUI's focus before a key handler sees them; inside this
     // view they are omp's (completion, thinking level), so bind them to actions here.
     cx.bind_keys(TAB_KEYS.map(([keystroke, action]) => ({ keystroke, action, context: "OmpNative" })));
@@ -234,6 +241,8 @@ export default class OmpNative extends View {
         this.title = m.title ?? this.title;
         this.status = m.status ?? "";
         this.grid = m.grid ?? "";
+        this.setPassthrough(!!m.passthrough, m.terminal);
+        this.kitty = m.kitty ?? 0;
         if (m.exited != null) {
           this.phase = "exited";
           this.exitCode = m.exited;
@@ -259,6 +268,7 @@ export default class OmpNative extends View {
         return;
       case "title":
         this.title = m.title;
+        this.nameTab();
         return;
       case "status":
         this.status = m.status;
@@ -269,13 +279,58 @@ export default class OmpNative extends View {
       case "clipboard":
         cx.write_to_clipboard(m.text);
         return;
-      case "session":
+      case "keys":
+        this.kitty = m.kitty ?? 0;
+        return;
+      case "passthrough":
+        this.setPassthrough(m.on, m.terminal);
         return;
       case "exit":
         this.phase = "exited";
         this.exitCode = m.code;
         return;
     }
+  }
+
+  /** A terminal program owns omp's pane: show the host's terminal (it carries the program) in a window. */
+  setPassthrough(on, terminal) {
+    if (on && terminal && !this.ptWindow) {
+      this.ptWindow = openOverlay({
+        kind: "window", key: `omp-native-pt-${this.id}`, width: 900, height: 560,
+        layout: { type: "column", children: [
+          { type: "block", size: { px: 30 }, content: { mod: MOD, props: { bar: true, title: "omp handed the pane to a terminal program; it ends when the program does" } } },
+          { type: "block", content: { terminal } },
+        ] },
+      });
+    } else if (!on && this.ptWindow) {
+      closeOverlay(this.ptWindow);
+      this.ptWindow = null;
+      this.fh.focus();
+    }
+  }
+
+  /** The pane showing this view, learned when it takes the keyboard (mod panes have no id in props). */
+  claimPane() {
+    const f = focused();
+    const pane = f?.pane ? panes().find((p) => p.pane === f.pane && p.mod === MOD) : null;
+    if (pane && pane.pane !== this.pane) {
+      this.pane = pane.pane;
+      this.nameTab();
+    }
+  }
+
+  /** Names the tab after omp's session title, unless someone gave the tab a name of their own. */
+  nameTab() {
+    if (!this.pane || !this.title || checking()) return;
+    const pane = panes().find((p) => p.pane === this.pane);
+    const tab = pane && spaces().flatMap((s) => s.tabs ?? []).find((x) => x.id === pane.tab);
+    if (!tab) return;
+    const name = this.title.replace(/[\u{e000}-\u{f8ff}\u{f0000}-\u{10ffff}]/gu, "").replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!name || name === tab.name) return;
+    const ours = tab.name === "omp" || tab.name === this.tabName || !tab.name || /^\d+$/.test(tab.name);
+    if (!ours) return;
+    this.tabName = name;
+    run("tab.rename", { id: tab.id, name });
   }
 
   addSurface(s) {
@@ -329,6 +384,7 @@ export default class OmpNative extends View {
   }
 
   async close() {
+    if (this.ptWindow) closeOverlay(this.ptWindow);
     // The pane went: end the session (omp has saved it; reopening resumes it).
     if (this.sock) {
       await this.sock.write(`${JSON.stringify({ t: "kill" })}\n`).catch(() => {});
@@ -366,7 +422,16 @@ export default class OmpNative extends View {
       cx.stop_propagation();
       return;
     }
-    const bytes = keyBytes(e);
+    // Ctrl+Z in omp's editor is an undo step (omp applies `undo` events); as a key it
+    // would be job control and stop omp on its pty.
+    if (m.control && !m.alt && !m.shift && key === "z") {
+      const sf = this.active();
+      const focus = sf?.doc.focus;
+      if (focus && ["editor", "input"].includes(sf.doc.get(focus)?.k)) this.emit(sf, { ev: "undo", id: focus });
+      cx.stop_propagation();
+      return;
+    }
+    const bytes = keyBytes(e, this.kitty);
     if (bytes == null) return;
     this.send({ t: "in", data: bytes });
     cx.stop_propagation();
@@ -406,7 +471,7 @@ export default class OmpNative extends View {
       blob: (id) => view.blobs.get(id) ?? null,
       logo: (size) => view.logo(size),
       focusView: () => view.fh.focus(),
-      openMenu: (id, items) => { view.menu = { sf: sf.id, id, items }; },
+      openMenu: (id, items) => { view.menu = { sf: sf.id, id, items, at: view.pointer }; },
       select: (text) => { view.selection = text || null; },
       picker: (n, R) => drawPicker(n, R, this.sheetEnv(R)),
       prefs: (n, R) => drawPrefs(n, R, this.sheetEnv(R)),
@@ -430,11 +495,17 @@ export default class OmpNative extends View {
   render(cx) {
     const t = theme();
     if (this.launcher) return div();
+    if (this.bar != null) {
+      return h_flex().size_full().px(12).items_center().gap(8).bg(t.chrome ?? t.surface).border_b(1).border_color(t.border).text_size(12).text_color(t.muted)
+        .child(this.logo(14)).child(div().truncate().child(this.bar));
+    }
     let root = v_flex().id("root").size_full().relative().bg(t.background).text_color(t.foreground)
       .track_focus(this.fh)
       .key_context("OmpNative")
       .on_key_down((e, cx) => this.onKey(e, cx))
-      .on_mouse_down("left", (_e, cx) => { this.fh.focus(); if (this.menu) { this.menu = null; cx.notify(); } })
+      .on_mouse_down("left", (_e, cx) => { this.fh.focus(); this.claimPane(); if (this.menu) { this.menu = null; cx.notify(); } })
+      // Where the pointer is, in this view's px: context menus open there.
+      .on_mouse_move((e) => { const z = Number(settings().zoom) || 1; this.pointer = { x: e.local_position.x / z, y: e.local_position.y / z }; })
       .on_size_change((size, cx) => { this.size = size; this.sendSize(); cx.notify(); });
     for (const [, action, bytes] of TAB_KEYS) {
       root = root.on_action(action, (_e, cx) => { if (this.phase === "live") this.send({ t: "in", data: bytes }); cx.stop_propagation(); });
@@ -475,8 +546,14 @@ export default class OmpNative extends View {
     // dialogs float over everything.
     const floating = [];
     const docked = [];
+    let aside = null;
     for (const c of layer?.c ?? []) {
       if (c.p.hidden) continue;
+      // A settings sheet docks beside the session (Tern's aside): the transcript stays usable.
+      if (c.k === "prefs" && c.p.size !== "screen" && !aside && (this.size?.width ?? 0) / (Number(settings().zoom) || 1) >= 1000) {
+        aside = c;
+        continue;
+      }
       if (c.k === "overlay" && c.p.anchor && typeof c.p.anchor === "object" && c.p.anchor.caret) docked.push(c);
       else floating.push(c);
     }
@@ -487,9 +564,13 @@ export default class OmpNative extends View {
           .children(docked.map((c) => div().w_full().max_h(320).child(R.node(c))))
           .children(dockKids.map((c) => R.node(c))))
       : null;
-    let el = root.child(mainEl);
-    if (doc.suspended) el = el.child(this.suspendedEl(t));
-    el = el.when(!!dockEl, (r) => r.child(dockEl));
+    let session = v_flex().flex_1().min_w(0).h_full().child(mainEl);
+    if (doc.suspended && !this.ptWindow) session = session.child(this.suspendedEl(t));
+    session = session.when(!!dockEl, (r) => r.child(dockEl));
+    let el = aside
+      ? root.child(h_flex().size_full().min_h(0).child(session)
+        .child(v_flex().id("aside").flex_none().w("44%").min_w(540).max_w(680).h_full().p(10).child(R.node(aside))))
+      : root.child(session);
     for (const c of floating) el = el.child(this.floating(R, c, t));
     if (toasts.length) {
       el = el.child(div().id("toasts").absolute().left(0).right(0).bottom(dockEl ? 170 : 24).flex().justify_center()
@@ -523,9 +604,16 @@ export default class OmpNative extends View {
 
   menuEl(sf, t) {
     const items = this.menu.items;
-    return div().id("menu-veil").absolute().inset_0().flex().items_center().justify_center()
+    const zoom = Number(settings().zoom) || 1;
+    const w = (this.size?.width ?? 800) / zoom;
+    const h = (this.size?.height ?? 600) / zoom;
+    const at = this.menu.at ?? { x: w / 2 - 110, y: h / 3 };
+    const x = Math.max(8, Math.min(at.x, w - 240));
+    const y = Math.max(8, Math.min(at.y, h - (items.length * 28 + 16)));
+    return div().id("menu-veil").absolute().inset_0()
       .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.menu = null; cx.notify(); })
-      .child(v_flex().id("menu").min_w(220).p(4).rounded(10).bg(t.popover ?? t.surface).border_1().border_color(t.border).shadow_lg()
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.menu = null; cx.notify(); })
+      .child(v_flex().id("menu").absolute().left(x).top(y).min_w(220).p(4).rounded(10).bg(t.popover ?? t.surface).border_1().border_color(t.border).shadow_lg()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .children(items.filter((it) => it !== "-").map((it, i) => {
           const o = typeof it === "string" ? { id: it, label: it.replace(/[-_]/g, " ").replace(/^./, (c) => c.toUpperCase()) } : it;

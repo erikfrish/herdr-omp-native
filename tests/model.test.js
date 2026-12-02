@@ -133,3 +133,22 @@ describe("parseAnsi", () => {
     expect(lines[0][1].style.href).toBeUndefined();
   });
 });
+
+describe("keyBytes with the kitty protocol (flag 1)", () => {
+  const kk = (key, mods = {}, key_char) => keyBytes({ key, key_char, modifiers: { shift: false, control: false, alt: false, platform: false, ...mods } }, 1);
+  test("modified keys and Esc are disambiguated", () => {
+    expect(kk("escape")).toBe("\x1b[27u");
+    expect(kk("enter", { shift: true })).toBe("\x1b[13;2u");
+    expect(kk("enter", { control: true })).toBe("\x1b[13;5u");
+    expect(kk("c", { control: true })).toBe("\x1b[99;5u");
+    expect(kk("p", { alt: true }, "p")).toBe("\x1b[112;3u");
+    expect(kk("tab", { shift: true })).toBe("\x1b[9;2u");
+    expect(kk("backspace", { control: true })).toBe("\x1b[127;5u");
+  });
+  test("text, plain editing keys and cursor keys keep their forms", () => {
+    expect(kk("a", { shift: true }, "A")).toBe("A");
+    expect(kk("enter")).toBe("\r");
+    expect(kk("up", { control: true })).toBe("\x1b[1;5A");
+    expect(kk("t", { control: true, shift: true })).toBeNull();
+  });
+});
