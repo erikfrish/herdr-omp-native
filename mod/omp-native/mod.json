@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "title": "omp (native)",
+  "focusable": true,
+  "overlay": { "kind": "popup", "width": 1, "height": 1, "frame": "none" },
+  "palette": [{ "title": "omp (native): new session", "command": "mod.open", "args": { "name": "omp-native" }, "words": "omp agent chat native tern session" }]
+}

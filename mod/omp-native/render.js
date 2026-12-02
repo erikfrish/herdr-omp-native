@@ -1,0 +1,1099 @@
+// Draws TSP nodes as GPUI elements, after the look Tern gives omp: a centered
+// transcript of plain prose, the user's turns as tinted bubbles, tool calls as
+// a head line over a framed body, a composer card docked at the bottom, and
+// overlays (pickers, completions, dialogs) floating over both.
+//
+// Everything here is the view's own reading of the public element reference
+// (docs.stencil.so/tern/elements); no Tern code. One Renderer per frame:
+// `new Renderer(env).node(n)`.
+
+import { div, image } from "gpui-kit";
+import { v_flex, h_flex, TextView } from "gpui-base";
+import { parseAnsi } from "./ansi.js";
+import { plain } from "./doc.js";
+
+const GAP = { none: 0, xs: 2, sm: 6, md: 10, lg: 16 };
+const SPIN = {
+  dots: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
+  braille: ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"],
+  starburst: ["✶", "✸", "✹", "✺", "✹", "✸"],
+  orbit: ["◜", "◠", "◝", "◞", "◡", "◟"],
+};
+const EFFORT = { off: "○", minimal: "◔", low: "◔", medium: "◑", high: "◕", xhigh: "●", max: "✹" };
+
+// Icon names omp uses → a glyph every UI font has.
+const ICONS = {
+  copy: "⧉", edit: "✎", refresh: "↻", rewind: "↺", branch: "⑂", chev: "⌄", "chev-down": "⌄", "chev-right": "›", "chev-up": "⌃",
+  lightbulb: "✦", model: "◇", cpu: "◇", swap: "⇄", rocket: "➚", advisor: "◎", agents: "⚇", wave: "∿", plan: "☰",
+  loop: "↻", fast: "»", extension: "⬡", todo: "☑", cart: "⊞", sparkles: "✦", list: "☰", search: "⌕", close: "✕", x: "✕",
+  check: "✓", "check-circle": "✓", warning: "⚠", alert: "⚠", error: "✕", info: "ⓘ", folder: "▸", file: "▤", gear: "⚙",
+  settings: "⚙", key: "⚿", lock: "⚿", user: "◉", clock: "◷", time: "◷", play: "▶", stop: "■", pause: "❚❚", trash: "⌫",
+  plus: "+", minus: "−", dot: "•", star: "★", link: "↗", external: "↗", terminal: "❯", "context.compaction": "↘",
+  bash: "❯", shell: "❯", read: "▤", write: "✚", grep: "⌕", glob: "⌕", find: "⌕", web_search: "◍", fetch: "◍", browser: "◍",
+  task: "⚇", eval: "λ", lsp: "{}", ask: "?", ast_grep: "⌕", ast_edit: "✎", debug: "⚑", image: "▧", diff: "±", git: "⑂",
+  thinking: "∴", memory: "◈", mcp: "⬡", hub: "◫", queue: "≡", attach: "⌁", mic: "◖", send: "↵", enter: "↵", up: "↑", down: "↓",
+};
+const TOOL_ICON = (name) => ICONS[name] ?? (String(name).startsWith("mcp__") ? "⬡" : "◇");
+const KEYCAP = { enter: "⏎", escape: "esc", esc: "esc", tab: "⇥", shift: "⇧", ctrl: "ctrl", alt: "alt", up: "↑", down: "↓", left: "←", right: "→", backspace: "⌫", space: "space", cmd: "⌘", meta: "⌘" };
+
+export class Renderer {
+  /**
+   * env: { t (theme), mono (font), nerd (icon font or null), sf, doc, emit(ev),
+   *        copy(text), open(url), folds (Map), toggle(id, collapsed), blob(id),
+   *        focused (the view has the keyboard), now, logo, notify(),
+   *        menu, openMenu(id, items) }
+   */
+  constructor(env) {
+    this.e = env;
+    this.t = env.t;
+  }
+
+  // ─── colours and text ────────────────────────────────────────────────────
+
+  tone(tone, fallback) {
+    const t = this.t;
+    switch (tone) {
+      case "accent": case "user": return t.accent;
+      case "info": return t.ansi4 ?? t.accent;
+      case "success": return t.ansi2 ?? t.done;
+      case "warning": return t.ansi3 ?? t.blocked;
+      case "error": return t.ansi1 ?? t.blocked;
+      case "pending": return t.working ?? t.accent;
+      case "muted": return t.muted;
+      default: return fallback ?? t.foreground;
+    }
+  }
+
+  /** A span's semantic tokens → style. */
+  spanStyle(s) {
+    const t = this.t;
+    const st = {};
+    for (const tok of String(s ?? "").split(/\s+/)) {
+      if (!tok) continue;
+      switch (tok) {
+        case "muted": st.color = t.muted; break;
+        case "dim": st.color = t.dim; break;
+        case "strong": st.bold = true; break;
+        case "em": st.italic = true; break;
+        case "accent": case "link": st.color = t.accent; if (tok === "link") st.underline = true; break;
+        case "success": case "ins": st.color = this.tone("success"); break;
+        case "warning": st.color = this.tone("warning"); break;
+        case "error": case "del": st.color = this.tone("error"); if (tok === "del") st.strike = true; break;
+        case "info": st.color = this.tone("info"); break;
+        case "code": st.mono = true; st.code = true; break;
+        case "mono": case "path": case "key": case "num": st.mono = true; break;
+        case "mark": st.bg = t.selection ?? t.selected; break;
+        case "typo": st.underline = true; break;
+        case "icon": st.icon = true; break;
+        case "hide": st.hide = true; break;
+        default: {
+          // omp theme tokens (statusLineGitDirty, thinkingText, toolTitle, …)
+          const k = tok.toLowerCase();
+          if (/dirty|warn|pending|modified/.test(k)) st.color = this.tone("warning");
+          else if (/untracked|info|cyan/.test(k)) st.color = this.tone("info");
+          else if (/error|fail|deleted|removed/.test(k)) st.color = this.tone("error");
+          else if (/success|clean|added|ok/.test(k)) st.color = this.tone("success");
+          else if (/model|accent|title|tool/.test(k)) st.color = t.accent;
+          else if (/thinking/.test(k)) { st.color = t.muted; st.italic = true; }
+          else if (/cost|muted|dim|path|cwd|time/.test(k)) st.color = t.muted;
+        }
+      }
+    }
+    return st;
+  }
+
+  styled(el, st, size) {
+    if (st.color) el = el.text_color(st.color);
+    if (st.bold) el = el.font_semibold();
+    if (st.italic) el = el.italic();
+    if (st.underline) el = el.underline();
+    if (st.strike) el = el.line_through();
+    if (st.bg) el = el.bg(st.bg);
+    if (st.mono) el = el.font_family(this.e.mono).text_size((size ?? 14) - 1);
+    if (st.code) el = el.bg(this.t.raised ?? this.t.hover).rounded(3).px(3);
+    if (st.icon && this.e.nerd) el = el.font_family(this.e.nerd);
+    return el;
+  }
+
+  /** A TspText (string or spans) as one wrapping run of styled words. */
+  text(spans, opts = {}) {
+    const list = typeof spans === "string" ? [{ t: spans }] : Array.isArray(spans) ? spans : [];
+    const size = opts.size ?? 14;
+    const shown = list.filter((s) => s && s.t && !String(s.s ?? "").split(/\s+/).includes("hide"));
+    const one = (s) => {
+      const st = this.spanStyle(s.s);
+      if (s.href) { st.underline = true; st.color = st.color ?? this.t.accent; }
+      return st;
+    };
+    if (opts.nowrap) {
+      return h_flex().min_w(0).overflow_hidden().whitespace_nowrap().text_size(size)
+        .children(shown.map((s, i) => this.styled(div().flex_none().child(s.t), one(s), size)
+          .when(i === shown.length - 1, (el) => el.flex_shrink(1).min_w(0).truncate())));
+    }
+    if (shown.length === 1 && !shown[0].t.includes("\n") && !one(shown[0]).code) {
+      return this.styled(div().text_size(size).min_w(0), one(shown[0]), size).child(shown[0].t);
+    }
+    // Several styles: words as flex items, so the run wraps between them.
+    const lines = [[]];
+    for (const s of shown) {
+      const st = one(s);
+      const parts = String(s.t).split("\n");
+      parts.forEach((part, pi) => {
+        if (pi > 0) lines.push([]);
+        const words = st.code ? [part] : part.match(/\S+\s*|\s+/g) ?? [];
+        for (const w of words) lines[lines.length - 1].push({ w, st });
+      });
+    }
+    const line = (words, li) => h_flex().flex_wrap().items_baseline().min_w(0).text_size(size)
+      .children(words.map(({ w, st }) => this.styled(div().flex_none().whitespace_nowrap(), st, size).child(w.replace(/ /g, "\u00a0"))))
+      .when(words.length === 0, (el) => el.h(size * 1.3));
+    return lines.length === 1 ? line(lines[0], 0) : v_flex().min_w(0).children(lines.map(line));
+  }
+
+  icon(name, color, size = 13) {
+    const g = ICONS[name] ?? (name?.startsWith("provider:") ? "◆" : "•");
+    return div().flex_none().text_size(size).text_color(color ?? this.t.muted).child(g);
+  }
+
+  keycaps(keys, size = 11) {
+    return h_flex().flex_none().gap(3).children((keys ?? []).map((k, i) => div().id(`kc-${i}`).flex_none().px(5).h(size + 7)
+      .flex().items_center().rounded(4).border_1().border_color(this.t.border).text_size(size).font_family(this.e.mono)
+      .text_color(this.t.muted).child(KEYCAP[String(k).toLowerCase()] ?? String(k))));
+  }
+
+  // ─── events ──────────────────────────────────────────────────────────────
+
+  /** Wires a node's `actions` (click, dblclick, menu/hold) and tooltip onto `el`. */
+  act(n, el, extra = {}) {
+    const a = n.p.actions;
+    if (n.p.title && typeof n.p.title === "string" && n.k !== "tool" && n.k !== "picker") el = el.tooltip(n.p.title);
+    if (!a && !extra.click) return el;
+    const click = extra.click ?? (a?.click ? (cx, e) => this.run(n, a.click, e, cx) : null);
+    const dbl = a?.dblclick ? (cx, e) => this.run(n, a.dblclick, e, cx) : null;
+    const menu = [...(Array.isArray(a?.menu) ? a.menu : []), ...(Array.isArray(a?.hold) ? a.hold : [])];
+    el = el.id(`a-${n.id}`);
+    if (click || dbl) {
+      el = el.cursor_pointer().on_click((e, cx) => {
+        cx.stop_propagation();
+        if (dbl && e.click_count >= 2) dbl(cx, e);
+        else if (click) click(cx, e);
+      });
+    }
+    if (menu.length) {
+      el = el.on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        this.e.openMenu(n.id, menu);
+      });
+    }
+    return el;
+  }
+
+  mods(e) {
+    const m = e?.modifiers;
+    if (!m) return undefined;
+    const out = [];
+    if (m.shift) out.push("shift");
+    if (m.control) out.push("ctrl");
+    if (m.alt) out.push("alt");
+    if (m.platform) out.push("meta");
+    return out.length ? out : undefined;
+  }
+
+  /** Runs one action name on node n (Tern-side ones locally, the rest as events). */
+  run(n, action, e, cx) {
+    const env = this.e;
+    const name = typeof action === "string" ? action : action?.id;
+    if (!name) return;
+    if (name === "toggle") {
+      const collapsed = !this.collapsed(n);
+      env.toggle(n.id, collapsed, n.p.collapsed, cx);
+      env.emit({ ev: "toggle", id: n.id, collapsed, ...(n.p.key ? { key: n.p.key } : {}) });
+      return;
+    }
+    if (name === "copy") {
+      env.copy(n.p.href ?? (n.p.text != null ? String(n.p.text) : plain(n.p.spans ?? n.p.label ?? "")), cx);
+      return;
+    }
+    if (name === "open") {
+      if (n.p.href) env.open(n.p.href);
+      return;
+    }
+    if (name === "select" || name === "activate") {
+      env.emit({ ev: name, id: n.id, item: n.id });
+      return;
+    }
+    const eq = name.indexOf("=");
+    env.emit({ ev: "action", id: n.id, act: eq < 0 ? name : name.slice(0, eq), ...(eq < 0 ? {} : { value: name.slice(eq + 1) }), ...(this.mods(e) ? { mods: this.mods(e) } : {}) });
+  }
+
+  collapsed(n) {
+    const f = this.e.folds.get(n.id);
+    if (f && f.base === n.p.collapsed) return f.value;
+    return !!n.p.collapsed;
+  }
+
+  // ─── nodes ───────────────────────────────────────────────────────────────
+
+  children(n) {
+    return n.c.filter((c) => !c.p.hidden).map((c) => this.node(c));
+  }
+
+  node(n) {
+    if (n.p.hidden) return div();
+    const fn = this[`k_${n.k}`];
+    let el;
+    try {
+      el = fn ? fn.call(this, n) : this.k_unknown(n);
+    } catch (e) {
+      el = div().text_size(11).text_color(this.tone("error")).child(`${n.k}#${n.id}: ${e?.message ?? e}`);
+    }
+    if (n.p.grow) el = el.flex_grow(Number(n.p.grow) || 1);
+    if (n.p.mark === "drop") el = el.opacity(0.45);
+    if (n.p.mark === "pick") el = el.bg(this.t.selection ?? this.t.selected).rounded(4);
+    return el;
+  }
+
+  k_unknown(n) {
+    if (n.c.length) return v_flex().gap(4).min_w(0).children(this.children(n));
+    if (n.p.text) return div().font_family(this.e.mono).text_size(12).child(String(n.p.text));
+    return div();
+  }
+
+  k_col(n) {
+    const role = n.p.role ?? "";
+    if (role === "omp.assistant") return this.assistant(n);
+    if (role === "omp.editor") return this.composer(n);
+    if (role === "omp.ask.card") return this.askCard(n);
+    if (role === "omp.tray" || role === "omp.toast.status") return v_flex().children(this.children(n));
+    let el = v_flex().min_w(0).gap(GAP[n.p.gap] ?? (role ? 4 : 6));
+    if (n.p.align === "center") el = el.items_center();
+    else if (n.p.align === "end") el = el.items_end();
+    else if (n.p.align === "start") el = el.items_start();
+    return this.act(n, el.children(this.children(n)));
+  }
+
+  k_row(n) {
+    const role = n.p.role ?? "";
+    if (role === "omp.usage.turn") {
+      return this.act(n, h_flex().gap(0).items_baseline().font_family(this.e.mono).text_size(10.5).text_color(this.t.dim).opacity(0.6)
+        .children(n.c.map((c) => (c.k === "text" ? this.text(c.p.spans ?? c.p.text ?? "", { size: 10.5, nowrap: true }).text_color(this.t.dim) : this.node(c)))));
+    }
+    if (role === "omp.composer.model") {
+      return this.act(n, h_flex().id(`m-${n.id}`).flex_none().gap(6).items_center().h(28).px(10).rounded(14).border_1().border_color(this.t.border)
+        .hover((s) => s.bg(this.t.hover)).children(this.children(n)));
+    }
+    if (role === "omp.working.stop") {
+      return this.act(n, h_flex().id(`st-${n.id}`).flex_none().gap(4).items_center().px(6).h(22).rounded(5).text_size(12).text_color(this.t.muted)
+        .hover((s) => s.bg(this.t.hover)).children(this.children(n)));
+    }
+    let el = h_flex().min_w(0).gap(GAP[n.p.gap] ?? 6);
+    const al = n.p.align;
+    el = al === "start" ? el.items_start() : al === "end" ? el.items_end() : al === "baseline" ? el.items_baseline() : al === "stretch" ? el : el.items_center();
+    if (n.p.justify === "between") el = el.justify_between();
+    else if (n.p.justify === "end") el = el.justify_end();
+    if (n.p.wrap) el = el.flex_wrap();
+    if (role === "omp.hud.activity") el = el.w_full().px(4);
+    return this.act(n, el.children(this.children(n)));
+  }
+
+  k_card(n) {
+    const role = n.p.role ?? "";
+    if (role === "omp.user") return this.userTurn(n);
+    if (role === "omp.welcome") return this.welcome(n);
+    const t = this.t;
+    const collapsed = this.collapsed(n);
+    const head = n.p.head != null ? this.text(n.p.head, { size: 13 }) : null;
+    const body = this.children(n);
+    let el = v_flex().min_w(0);
+    if (n.p.variant !== "bare") {
+      el = el.rounded(8).border_1().border_color(n.p.selected ? t.accent : n.p.tone ? this.tone(n.p.tone, t.border) : t.border)
+        .bg(t.surface ?? t.background).overflow_hidden();
+    }
+    if (head || n.p.status || n.p.collapsible) {
+      el = el.child(this.act(n, h_flex().id(`ch-${n.id}`).gap(8).items_center().px(n.p.variant === "bare" ? 0 : 12).py(7)
+        .when(!!n.p.collapsible, (h) => h.cursor_pointer().hover((s) => s.bg(t.hover)))
+        .when(!!n.p.collapsible, (h) => h.child(div().w(10).text_size(11).text_color(t.dim).child(collapsed ? "›" : "⌄")))
+        .when(!!head, (h) => h.child(div().flex_1().min_w(0).child(head)))
+        .when(!!n.p.status, (h) => h.child(this.statusChip(n.p.status))),
+        n.p.collapsible ? { click: (cx) => this.run(n, "toggle", null, cx) } : {}));
+    }
+    if (!collapsed || n.p.preview) {
+      const inner = v_flex().gap(6).min_w(0).px(n.p.variant === "bare" ? 0 : n.p.inset ? 16 : 12).pb(10).pt(head ? 0 : 10).children(body);
+      el = el.child(collapsed && n.p.preview?.lines ? inner.max_h(n.p.preview.lines * 19).overflow_hidden() : inner);
+    }
+    return el;
+  }
+
+  k_section(n) {
+    const t = this.t;
+    const collapsible = n.p.collapsible !== false && (n.p.collapsible || n.p.head != null);
+    const collapsed = this.collapsed(n);
+    const thinking = String(n.p.role ?? "").includes("thinking");
+    const head = h_flex().id(`sh-${n.id}`).gap(6).items_center().text_size(13).text_color(thinking ? t.muted : t.foreground)
+      .when(collapsible, (h) => h.cursor_pointer().child(div().w(10).text_size(11).text_color(t.dim).child(collapsed ? "›" : "⌄")))
+      .when(n.p.head != null, (h) => h.child(this.text(n.p.head ?? "", { size: 13 })))
+      .when(n.p.took != null, (h) => h.child(div().text_size(11.5).font_family(this.e.mono).text_color(t.dim).child(dur(n.p.took))));
+    return v_flex().gap(4).min_w(0)
+      .child(collapsible ? this.act(n, head, { click: (cx) => this.run(n, "toggle", null, cx) }) : head)
+      .when(!collapsed, (el) => el.child(v_flex().gap(6).min_w(0).pl(thinking ? 16 : 0).when(thinking, (b) => b.text_color(t.muted).italic()).children(this.children(n))));
+  }
+
+  k_rule(n) {
+    const line = () => div().flex_1().h(1).bg(this.t.border);
+    if (n.p.label == null) return div().w_full().h(1).my(4).bg(this.t.border);
+    return h_flex().w_full().gap(8).items_center().my(4).child(line()).child(this.text(n.p.label, { size: 11.5 }).text_color(this.t.dim)).child(line());
+  }
+
+  k_spacer(n) {
+    return div().flex_none().h({ none: 0, xs: 2, sm: 6, md: 12, lg: 20 }[n.p.size] ?? 8);
+  }
+
+  k_text(n) {
+    const p = n.p;
+    const spans = p.spans ?? (p.text != null ? [{ t: String(p.text) }] : []);
+    const role = p.role ?? "";
+    let el;
+    if (role === "omp.composer.usage") {
+      el = this.text(spans, { size: 12, nowrap: true }).font_family(this.e.mono).text_color(this.t.muted);
+    } else if (role === "omp.composer.stop") {
+      el = div().id(`stop-${n.id}`).flex_none().w(30).h(30).rounded(15).flex().items_center().justify_center()
+        .bg(this.t.foreground).text_color(this.t.background).text_size(11).hover((s) => s.opacity(0.85)).child("■");
+    } else {
+      el = this.text(spans, { size: 14, nowrap: p.wrap === "none" || !!p.truncate });
+    }
+    if (p.tone) el = el.text_color(this.tone(p.tone));
+    if (p.lines) el = el.max_h(p.lines * 20).overflow_hidden();
+    return this.act(n, el);
+  }
+
+  k_md(n) {
+    const text = String(n.p.text ?? "");
+    if (!text) return div();
+    return TextView.markdown(`md-${n.id}`, text).selectable(true).text_size(14).w_full()
+      .on_link_click((url, cx) => this.e.open(url));
+  }
+
+  k_math(n) {
+    return div().font_family(this.e.mono).text_size(13).child(String(n.p.text ?? ""));
+  }
+
+  codeBlock(id, lines, opts = {}) {
+    const t = this.t;
+    const start = opts.start ?? 1;
+    const nums = Array.isArray(opts.nums) && opts.nums.length === lines.length ? opts.nums : null;
+    const marks = new Map((opts.marks ?? []).map((m) => [m.line, m.tone]));
+    const width = String((nums ? nums[nums.length - 1] : start + lines.length - 1) ?? 1).length;
+    return v_flex().min_w(0).font_family(this.e.mono).text_size(12.5).overflow_x_scroll()
+      .children(lines.map((line, i) => {
+        const no = nums ? nums[i] : start + i;
+        const tone = marks.get(no);
+        return h_flex().id(`${id}-${i}`).gap(10).min_w(0).when(!!tone, (el) => el.bg(this.tone(tone)).opacity(0.9))
+          .when(opts.numbers !== false && opts.numbered, (el) => el.child(div().flex_none().w(width * 8 + 2).text_color(t.dim).child(String(no))))
+          .child(div().flex_none().whitespace_nowrap().text_color(opts.color ?? t.foreground).child(line.replace(/\t/g, "  ") || " "));
+      }));
+  }
+
+  /** `preview: {lines}` clamps under an "N more lines" toggle. */
+  clamp(n, lines, render, tail = false) {
+    const lim = n.p.preview?.lines ?? n.p.preview?.tail;
+    const open = this.e.folds.get(`more:${n.id}`)?.value;
+    if (!lim || lines.length <= lim || open) return render(lines, 0);
+    const shown = tail ? lines.slice(-lim) : lines.slice(0, lim);
+    const more = div().id(`more-${n.id}`).text_size(11.5).text_color(this.t.muted).cursor_pointer().hover((s) => s.text_color(this.t.foreground))
+      .child(tail ? `${lines.length - lim} earlier lines` : `${lines.length - lim} more lines`)
+      .on_click((_e, cx) => { cx.stop_propagation(); this.e.toggle(`more:${n.id}`, true, undefined, cx); });
+    return v_flex().gap(4).min_w(0).when(tail, (el) => el.child(more)).child(render(shown, tail ? lines.length - lim : 0)).when(!tail, (el) => el.child(more));
+  }
+
+  k_code(n) {
+    const text = String(n.p.text ?? "").replace(/\n$/, "");
+    const lines = text.split("\n");
+    const body = this.clamp(n, lines, (ls, off) => this.codeBlock(n.id, ls, { start: (n.p.start ?? 1) + off, nums: n.p.nums?.slice(off, off + ls.length), numbered: !!n.p.numbers || n.p.start != null, marks: n.p.marks }));
+    return this.act(n, v_flex().min_w(0).rounded(6).bg(this.t.raised ?? this.t.surface).px(12).py(8).gap(4)
+      .when(!!n.p.path && !this.inTool(n), (el) => el.child(div().text_size(11.5).font_family(this.e.mono).text_color(this.t.muted).child(n.p.path)))
+      .child(body));
+  }
+
+  inTool(n) {
+    for (let p = n.parent; p; p = p.parent) if (p.k === "tool") return true;
+    return false;
+  }
+
+  k_diff(n) {
+    const t = this.t;
+    let lines = [];
+    if (Array.isArray(n.p.hunks)) {
+      for (const h of n.p.hunks) {
+        lines.push(`@@ -${h.oldStart} +${h.newStart} @@`);
+        lines.push(...h.lines);
+      }
+    } else lines = String(n.p.text ?? "").replace(/\n$/, "").split("\n");
+    const color = (l) => l.startsWith("+") && !l.startsWith("+++") ? this.tone("success") : l.startsWith("-") && !l.startsWith("---") ? this.tone("error") : l.startsWith("@@") ? t.accent : t.foreground;
+    const bg = (l) => l.startsWith("+") && !l.startsWith("+++") ? "#2ea04322" : l.startsWith("-") && !l.startsWith("---") ? "#f8514922" : null;
+    return v_flex().min_w(0).rounded(6).bg(t.raised ?? t.surface).py(6).font_family(this.e.mono).text_size(12.5).overflow_x_scroll()
+      .children(lines.map((l, i) => div().id(`d-${n.id}-${i}`).px(12).whitespace_nowrap().text_color(color(l)).when(!!bg(l), (el) => el.bg(bg(l))).child(l || " ")));
+  }
+
+  ansiColor(c, fallback) {
+    if (!c) return fallback;
+    if (c.hex) return c.hex;
+    return this.t[`ansi${c.ansi}`] ?? fallback;
+  }
+
+  ansiLines(id, lines) {
+    const t = this.t;
+    return v_flex().min_w(0).font_family(this.e.mono).text_size(12.5).overflow_x_scroll()
+      .children(lines.map((runs, i) => h_flex().id(`${id}-${i}`).min_w(0).whitespace_nowrap()
+        .when(runs.length === 0, (el) => el.h(17))
+        .children(runs.map((r, j) => {
+          const s = r.style;
+          let fg = this.ansiColor(s.fg, t.foreground);
+          let bg = this.ansiColor(s.bg, null);
+          if (s.inverse) [fg, bg] = [bg ?? t.background, fg];
+          let el = div().id(`r${j}`).flex_none().text_color(fg).child(r.text.replace(/ /g, "\u00a0"));
+          if (bg) el = el.bg(bg);
+          if (s.bold) el = el.font_semibold();
+          if (s.dim) el = el.opacity(0.6);
+          if (s.italic) el = el.italic();
+          if (s.underline || s.href) el = el.underline();
+          if (s.strike) el = el.line_through();
+          if (s.href) el = el.cursor_pointer().on_click(() => this.e.open(s.href));
+          return el;
+        }))));
+  }
+
+  k_ansi(n) {
+    const lines = parseAnsi(n.p.text ?? "");
+    if (lines.length === 1 && lines[0].length === 0) return div();
+    const inTool = this.inTool(n);
+    return this.act(n, v_flex().min_w(0).when(!inTool, (el) => el.rounded(6).bg(this.t.raised ?? this.t.surface).px(12).py(8))
+      .child(this.clamp(n, lines, (ls, off) => this.ansiLines(n.id, ls), n.p.follow !== false)));
+  }
+
+  k_rows(n) {
+    return this.ansiLines(n.id, (n.p.lines ?? []).map((l) => parseAnsi(l)[0] ?? []));
+  }
+
+  k_image(n) {
+    const p = n.p;
+    if (p.builtin === "omp") return this.e.logo(p.w ? Math.min(64, p.w / 2) : 48);
+    const path = p.blob ? this.e.blob(p.blob) : null;
+    if (!path) return div().text_size(12).text_color(this.t.dim).child(p.alt ?? "image");
+    let el = image(path).rounded(6);
+    const scale = 1 / (this.e.cellScale ?? 1);
+    if (p.w) el = el.w(Math.min(p.w * scale, 720));
+    if (p.h) el = el.h(p.h * scale);
+    if (!p.w && !p.h) el = el.max_w(720).max_h(480);
+    return this.act(n, el);
+  }
+
+  k_media(n) {
+    return div().text_size(12).font_family(this.e.mono).text_color(this.t.muted).child(`▧ ${n.p.path ?? ""}`);
+  }
+
+  k_kv(n) {
+    const t = this.t;
+    const items = n.p.items ?? [];
+    if (n.p.layout === "inline") {
+      return h_flex().flex_wrap().gap(12).children(items.map((it, i) => h_flex().id(`kv${i}`).gap(4)
+        .child(this.text(it.k, { size: 12.5 }).text_color(t.muted)).child(this.text(it.v, { size: 12.5 }))));
+    }
+    return v_flex().gap(3).min_w(0).children(items.map((it, i) => h_flex().id(`kv${i}`).gap(12).items_start()
+      .child(div().flex_none().w(120).child(this.text(it.k, { size: 12.5 }).text_color(t.muted)))
+      .child(div().flex_1().min_w(0).child(this.text(it.v, { size: 12.5 })))));
+  }
+
+  k_table(n) {
+    const t = this.t;
+    const cols = n.p.cols ?? [];
+    const cell = (c, v, head) => div().flex_1().min_w(0).px(8).py(5).when(c.align === "end", (el) => el.flex().justify_end())
+      .child(this.text(v ?? "", { size: 13, nowrap: true }).when(head, (el) => el.text_color(t.muted).font_semibold()));
+    return v_flex().min_w(0).rounded(6).border_1().border_color(t.border).overflow_hidden()
+      .child(h_flex().bg(t.raised ?? t.surface).children(cols.map((c) => cell(c, c.head ?? c.id, true))))
+      .children((n.p.rows ?? []).map((r, i) => h_flex().id(`tr-${n.id}-${i}`).border_t(1).border_color(t.border)
+        .when(!!n.p.selectable, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((e, cx) => this.e.emit({ ev: e.click_count >= 2 ? "activate" : "select", id: n.id, item: r.id })))
+        .children(cols.map((c) => cell(c, r.cells?.[c.id], false)))));
+  }
+
+  k_tree(n) {
+    const t = this.t;
+    const rows = [];
+    const walk = (nodes, depth) => {
+      for (const it of nodes ?? []) {
+        const key = `tree:${n.id}:${it.id}`;
+        const f = this.e.folds.get(key);
+        const open = f ? f.value : it.open !== false;
+        const kids = it.children?.length;
+        rows.push(h_flex().id(`tn-${it.id}`).gap(6).pl(depth * 16).items_center().text_size(13)
+          .when(!!kids, (el) => el.cursor_pointer().on_click((_e, cx) => {
+            this.e.toggle(key, !open, undefined, cx);
+            this.e.emit({ ev: "toggle", id: n.id, key: it.id, collapsed: open });
+          }))
+          .child(div().w(10).text_size(11).text_color(t.dim).child(kids ? (open ? "⌄" : "›") : ""))
+          .when(!!it.icon, (el) => el.child(this.icon(it.icon)))
+          .child(this.text(it.label, { size: 13, nowrap: true })));
+        if (kids && open) walk(it.children, depth + 1);
+      }
+    };
+    walk(n.p.nodes, 0);
+    return v_flex().gap(1).min_w(0).children(rows);
+  }
+
+  k_json(n) {
+    let text;
+    try {
+      text = JSON.stringify(n.p.value ?? null, null, 2);
+    } catch {
+      text = String(n.p.value);
+    }
+    const lines = text.split("\n");
+    return v_flex().rounded(6).bg(this.t.raised ?? this.t.surface).px(12).py(8)
+      .child(this.clamp({ ...n, p: { ...n.p, preview: { lines: 24 } } }, lines, (ls) => this.codeBlock(n.id, ls, {})));
+  }
+
+  k_badge(n) {
+    const c = n.p.tone ? this.tone(n.p.tone) : this.t.muted;
+    return this.act(n, div().flex_none().px(6).h(18).flex().items_center().rounded(9).border_1().border_color(c).text_size(11).text_color(c)
+      .child(String(n.p.text ?? "")));
+  }
+
+  k_kbd(n) {
+    if (n.p.role === "omp.composer.send") {
+      const t = this.t;
+      return this.act(n, div().id(`send-${n.id}`).flex_none().w(30).h(30).rounded(15).flex().items_center().justify_center()
+        .bg(t.hover ?? t.raised).text_color(t.muted).text_size(13).hover((s) => s.bg(t.selected ?? t.raised).text_color(t.foreground)).child("⏎"));
+    }
+    return this.act(n, this.keycaps(n.p.keys));
+  }
+
+  k_icon(n) {
+    const role = n.p.role ?? "";
+    const color = n.p.tone ? this.tone(n.p.tone) : role.includes("tool") ? this.t.dim : this.t.muted;
+    let el = this.icon(n.p.name, color, 13);
+    if (n.p.actions?.click) el = el.px(2).rounded(4).hover((s) => s.bg(this.t.hover).text_color(this.t.foreground));
+    return this.act(n, el);
+  }
+
+  k_spinner(n) {
+    const frames = SPIN[n.p.style] ?? SPIN.dots;
+    return h_flex().flex_none().gap(6).items_center()
+      .child(div().flex_none().text_size(13).text_color(this.tone(n.p.tone, this.t.working ?? this.t.accent)).frames(frames, n.p.style === "starburst" ? 120 : 80))
+      .when(n.p.label != null, (el) => el.child(this.text(n.p.label, { size: 13 }).text_color(this.t.muted)));
+  }
+
+  k_shimmer(n) {
+    const spans = n.p.spans ?? [{ t: String(n.p.text ?? "") }];
+    return this.text(spans, { size: 13, nowrap: true }).loop("opacity", { from: 0.5, to: 1, period: 1400 });
+  }
+
+  age(n, age, stopped) {
+    if (stopped != null) return stopped;
+    return (age ?? 0) + (this.e.now - (n.seen ?? this.e.now));
+  }
+
+  k_elapsed(n) {
+    this.e.ticking = this.e.ticking || n.p.stopped == null;
+    const ms = this.age(n, n.p.age, n.p.stopped);
+    return div().flex_none().font_family(this.e.mono).text_size(11.5).text_color(this.t.dim).child(n.p.format === "clock" ? clock(ms) : dur(ms));
+  }
+
+  k_progress(n) {
+    const t = this.t;
+    const v = n.p.value;
+    return v_flex().gap(3).min_w(0)
+      .when(n.p.label != null, (el) => el.child(this.text(n.p.label, { size: 12 }).text_color(t.muted)))
+      .child(div().h(4).w_full().rounded(2).bg(t.hover ?? t.border).overflow_hidden()
+        .child(v == null ? div().h_full().w(60).bg(t.accent).loop("left", { from: 0, to: 300, period: 1600 }) : div().h_full().w(`${Math.round(Math.max(0, Math.min(1, v)) * 100)}%`).bg(t.accent)));
+  }
+
+  k_rate(n) {
+    const v = Number(n.p.value ?? 0);
+    return this.act(n, div().flex_none().font_family(this.e.mono).text_size(11.5).text_color(this.t.muted).child(`${v >= 100 ? Math.round(v) : v.toFixed(1)} ${n.p.unit ?? ""}`.trim()));
+  }
+
+  k_list(n) {
+    const t = this.t;
+    const items = n.c.filter((c) => !c.p.hidden);
+    if (!items.length) return n.p.empty != null ? this.text(n.p.empty, { size: 13 }).text_color(t.muted).p(8) : div();
+    const sel = n.p.selected;
+    const max = typeof n.p.max === "number" ? n.p.max : n.p.max?.lines;
+    let shown = items;
+    if (max && items.length > max) {
+      const at = Math.max(0, items.findIndex((c) => c.id === sel));
+      const from = Math.max(0, Math.min(items.length - max, at - Math.floor(max / 2)));
+      shown = items.slice(from, from + max);
+    }
+    return v_flex().gap(1).min_w(0).children(shown.map((c) => this.item(c, n, c.id === sel)));
+  }
+
+  item(c, list, selected) {
+    const t = this.t;
+    const p = c.p;
+    const ask = p.role === "omp.ask.option";
+    return this.act(c, h_flex().id(`it-${c.id}`).gap(8).items_center().px(8).py(ask ? 7 : 4).rounded(6).min_w(0)
+      .when(selected, (el) => el.bg(t.selected ?? t.hover))
+      .when(ask, (el) => el.border_1().border_color(selected ? t.accent : t.border))
+      .when(!p.disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+      .when(!!p.disabled, (el) => el.opacity(0.5))
+      .when(ask, (el) => el.child(div().flex_none().w(14).text_size(12).text_color(selected ? t.accent : t.dim).child(selected ? "●" : "○")))
+      .when(!!p.icon, (el) => el.child(this.icon(p.icon, selected ? t.foreground : t.muted)))
+      .child(div().flex_none().max_w("60%").child(this.text(p.label ?? "", { size: 13, nowrap: true })))
+      .when(p.detail != null, (el) => el.child(div().flex_1().min_w(0).child(this.text(p.detail, { size: 12.5, nowrap: true }).text_color(t.muted))))
+      .when(p.detail == null, (el) => el.child(div().flex_1()))
+      .when(p.value != null, (el) => el.child(div().flex_none().max_w("35%").child(this.text(p.value, { size: 12, nowrap: true }).text_color(t.dim))))
+      .when(!!p.hint, (el) => el.child(this.keycaps(p.hint))),
+      { click: (cx, e) => { if (!p.disabled) this.e.emit({ ev: e?.click_count >= 2 ? "activate" : "select", id: list.id, item: c.id }); } });
+  }
+
+  k_item(n) {
+    return this.item(n, n.parent ?? n, false);
+  }
+
+  k_tabs(n) {
+    const t = this.t;
+    const seg = n.p.variant === "segmented";
+    return h_flex().gap(seg ? 2 : 14).items_center().when(seg, (el) => el.p(2).rounded(7).bg(t.hover ?? t.raised))
+      .when(!seg, (el) => el.border_b(1).border_color(t.border))
+      .children((n.p.items ?? []).map((it) => {
+        const on = it.id === n.p.active;
+        return div().id(`tab-${n.id}-${it.id}`).cursor_pointer().text_size(13).text_color(on ? t.foreground : t.muted)
+          .when(seg, (el) => el.px(10).py(3).rounded(5).when(on, (x) => x.bg(t.background)))
+          .when(!seg, (el) => el.py(6).when(on, (x) => x.border_b(2).border_color(t.accent)))
+          .on_click((_e, cx) => this.e.emit({ ev: "select", id: n.id, item: it.id }))
+          .child(this.text(it.label, { size: 13, nowrap: true }));
+      }));
+  }
+
+  // ─── editors ─────────────────────────────────────────────────────────────
+
+  k_editor(n) {
+    return this.editor(n, false);
+  }
+
+  k_input(n) {
+    return this.editor(n, true);
+  }
+
+  editor(n, single) {
+    const t = this.t;
+    const p = n.p;
+    const text = String(p.text ?? "");
+    const focused = this.e.doc.focus === n.id;
+    const live = focused && this.e.focused;
+    const cursor = Math.max(0, Math.min(text.length, p.cursor ?? text.length));
+    const anchor = p.anchor == null ? null : Math.max(0, Math.min(text.length, p.anchor));
+    const [selA, selB] = anchor == null || anchor === cursor ? [cursor, cursor] : [Math.min(anchor, cursor), Math.max(anchor, cursor)];
+    const caret = () => div().flex_none().w(2).h(18).bg(t.accent).rounded(1).loop("opacity", { from: 0.15, to: 1, period: 1000 });
+    const size = 14.5;
+    const mono = !!p.lang || !!p.mode;
+    // Words of [from, to) with a style; the caret goes between pieces.
+    const empty = text.length === 0;
+    const pieces = [];
+    const push = (from, to, sel) => {
+      if (to <= from) return;
+      const seg = text.slice(from, to);
+      for (const part of seg.split(/(\n)/)) {
+        if (part === "\n") pieces.push({ nl: true });
+        else for (const w of part.match(/\S+\s*|\s+/g) ?? []) pieces.push({ w, sel, at: from });
+      }
+    };
+    push(0, selA, false);
+    push(selA, selB, true);
+    if (live && selA === selB) pieces.splice(pieces.length, 0, { caret: true });
+    else if (live) pieces.push({ caret: true });
+    push(selB, text.length, false);
+    // Decorations as colours over their words (approximate: by word start).
+    const decor = (p.decor ?? []).map((d) => ({ ...d, st: this.spanStyle(d.s) }));
+    let offset = 0;
+    const lines = [[]];
+    for (const pc of pieces) {
+      if (pc.nl) {
+        lines.push([]);
+        offset += 1;
+        continue;
+      }
+      if (pc.caret) {
+        lines[lines.length - 1].push(caret());
+        continue;
+      }
+      const at = offset;
+      offset += pc.w.length;
+      const d = decor.find((x) => at >= x.from && at < x.to);
+      let el = div().flex_none().whitespace_nowrap().child(pc.w.replace(/ /g, "\u00a0"));
+      if (d) el = this.styled(el, d.st, size);
+      if (pc.sel) el = el.bg(t.selection ?? t.selected);
+      lines[lines.length - 1].push(el);
+    }
+    if (p.ghost && lines.length && !empty) lines[lines.length - 1].push(div().flex_none().text_color(t.dim).child(p.ghost));
+    const hint = p.placeholder ?? "";
+    const body = empty
+      ? h_flex().items_center().min_h(21).min_w(0).when(live, (el) => el.child(caret()))
+        .when(!!p.ghost, (el) => el.child(div().flex_shrink(1).min_w(0).truncate().text_color(t.dim).child(p.ghost)))
+        .when(!p.ghost, (el) => el.child(this.text(hint, { size, nowrap: true }).text_color(t.dim)))
+      : v_flex().min_w(0).children(lines.map((ws) => h_flex().flex_wrap().items_center().min_h(20).min_w(0).children(ws)));
+    const maxLines = p.maxLines ?? (single ? 1 : 12);
+    return h_flex().id(`ed-${n.id}`).flex_1().min_w(0).gap(6).items_start().text_size(size).cursor_text()
+      .when(mono, (el) => el.font_family(this.e.mono))
+      .when(p.prompt != null, (el) => el.child(this.text(p.prompt, { size, nowrap: true }).text_color(t.muted)))
+      .when(!!p.mode, (el) => el.child(div().flex_none().px(5).rounded(4).bg(t.hover).text_size(11).text_color(t.muted).child(p.mode)))
+      .child(div().flex_1().min_w(0).max_h(maxLines * 21).overflow_y_scroll().child(body))
+      .when(!!p.readonly, (el) => el.opacity(0.7))
+      .on_mouse_down("left", (_e, cx) => {
+        this.e.focusView();
+        if (!focused) this.e.emit({ ev: "focus", id: n.id });
+      });
+  }
+
+  // ─── controls ────────────────────────────────────────────────────────────
+
+  k_button(n) {
+    const t = this.t;
+    const p = n.p;
+    const v = p.variant ?? "default";
+    const disabled = !!p.disabled || !!p.busy;
+    const primary = v === "primary";
+    const danger = v === "danger";
+    const label = String(p.text ?? "");
+    let el = h_flex().id(`b-${n.id}`).flex_none().gap(6).items_center().px(label ? 12 : 6).h(p.size === "sm" ? 24 : 30).rounded(p.size === "sm" ? 6 : 8).text_size(13)
+      .when(primary, (e) => e.bg(t.solid ?? t.accent).text_color(t.solid_foreground ?? t.accent_foreground ?? t.background))
+      .when(danger, (e) => e.bg(this.tone("error")).text_color(t.background))
+      .when(!primary && !danger && v !== "quiet", (e) => e.border_1().border_color(t.border).text_color(t.foreground))
+      .when(v === "quiet", (e) => e.text_color(t.muted))
+      .when(!!p.on, (e) => e.bg(t.selected ?? t.hover))
+      .when(disabled, (e) => e.opacity(0.5))
+      .when(!disabled, (e) => e.cursor_pointer().hover((s) => (primary || danger ? s.opacity(0.88) : s.bg(t.hover))))
+      .when(!!p.busy, (e) => e.child(div().text_color(t.muted).frames(SPIN.orbit, 90)))
+      .when(!!p.icon && !p.busy, (e) => e.child(this.icon(p.icon, null, 13)))
+      .when(!!label, (e) => e.child(label))
+      .when(!!p.keys?.length, (e) => e.child(this.keycaps(p.keys, 10).opacity(0.8)));
+    if (typeof p.disabled === "string") el = el.tooltip(p.disabled);
+    if (disabled) return el;
+    return this.act(n, el, { click: (cx, e) => this.run(n, p.actions?.click ?? "click", e, cx) });
+  }
+
+  k_status(n) {
+    const kids = n.c.filter((c) => !c.p.hidden);
+    const left = kids.filter((c) => c.p.side !== "right");
+    const right = kids.filter((c) => c.p.side === "right");
+    return h_flex().min_w(0).gap(12).items_center().overflow_hidden()
+      .when(!n.p.transparent, (el) => el.px(10).py(4).bg(this.t.chrome ?? this.t.surface).border_t(1).border_color(this.t.border))
+      .children(left.map((c) => this.node(c))).child(div().flex_1()).children(right.map((c) => this.node(c)));
+  }
+
+  k_seg(n) {
+    const p = n.p;
+    const spans = p.spans ?? (p.text != null ? [{ t: String(p.text) }] : []);
+    const color = p.tone ? this.tone(p.tone) : this.t.muted;
+    return this.act(n, h_flex().id(`seg-${n.id}`).flex_none().gap(4).items_center().font_family(this.e.mono).text_size(12)
+      .when(!!p.icon, (el) => el.child(this.icon(p.icon, color, 12)))
+      .child(this.text(spans, { size: 12, nowrap: true }))
+      .when(!!p.actions?.click, (el) => el.px(4).rounded(4).hover((s) => s.bg(this.t.hover))));
+  }
+
+  k_toast(n) {
+    const t = this.t;
+    return v_flex().gap(2).px(14).py(10).rounded(10).bg(t.popover ?? t.surface).border_1().border_color(this.tone(n.p.tone, t.border)).shadow_md().max_w(420)
+      .child(div().text_size(13).child(String(n.p.text ?? "")))
+      .when(!!n.p.sub, (el) => el.child(div().text_size(12).text_color(t.muted).child(String(n.p.sub))))
+      .children(this.children(n));
+  }
+
+  /** Overlays are placed by the view (layer); here only their card. */
+  k_overlay(n) {
+    const t = this.t;
+    const caret = n.p.anchor && typeof n.p.anchor === "object" && n.p.anchor.caret;
+    return v_flex().id(`ov-${n.id}`).min_w(0).max_h("100%").rounded(caret ? 10 : 12).bg(t.popover ?? t.surface).border_1().border_color(t.border).shadow_lg()
+      .p(caret ? 4 : 14).gap(10).overflow_hidden()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .when(n.p.head != null, (el) => el.child(this.text(n.p.head, { size: 14 }).font_semibold()))
+      .child(v_flex().min_w(0).gap(8).overflow_y_scroll().children(this.children(n)));
+  }
+
+  k_meter(n) {
+    const t = this.t;
+    const p = n.p;
+    const v = p.value == null ? 0 : Math.max(0, Math.min(1, p.value));
+    const tone = p.thresholds?.bad != null && v >= p.thresholds.bad ? "error" : p.thresholds?.warn != null && v >= p.thresholds.warn ? "warning" : null;
+    const color = tone ? this.tone(tone) : t.accent;
+    if (p.style === "ring" || p.style === "blocks") {
+      const steps = p.steps ?? 8;
+      const on = Math.round(v * steps);
+      return this.act(n, h_flex().flex_none().gap(4).items_center().text_size(11.5).font_family(this.e.mono).text_color(t.muted)
+        .child(div().text_color(color).child("▰".repeat(on) + "▱".repeat(Math.max(0, steps - on))))
+        .when(p.label != null, (el) => el.child(this.text(p.label, { size: 11.5, nowrap: true }))));
+    }
+    if (p.role === "omp.composer.context") {
+      return this.act(n, v_flex().id(`mt-${n.id}`).w_full().gap(2).px(14)
+        .child(h_flex().w_full().font_family(this.e.mono).text_size(10.5).text_color(t.dim)
+          .child(this.text(p.label ?? "", { size: 10.5, nowrap: true })).child(div().flex_1()).child(this.text(p.total ?? "", { size: 10.5, nowrap: true })))
+        .child(div().relative().h(2).w_full().rounded(1).bg(t.hover ?? t.border)
+          .child(div().absolute().left(0).top(0).h_full().w(`${(v * 100).toFixed(1)}%`).rounded(1).bg(color))
+          .children((p.marks ?? []).map((m, i) => div().id(`mk${i}`).absolute().top(-2).h(6).w(1).left(`${(m.at * 100).toFixed(1)}%`).bg(t.dim)))));
+    }
+    return this.act(n, h_flex().flex_none().gap(6).items_center().text_size(11.5).font_family(this.e.mono).text_color(t.muted)
+      .child(div().relative().h(4).w(p.size === "lg" ? 160 : p.size === "sm" ? 48 : 90).rounded(2).bg(t.hover ?? t.border).overflow_hidden()
+        .child(div().absolute().left(0).top(0).h_full().w(`${(v * 100).toFixed(1)}%`).bg(color)))
+      .when(p.label != null, (el) => el.child(this.text(p.label, { size: 11.5, nowrap: true })))
+      .when(p.total != null, (el) => el.child(this.text(p.total, { size: 11.5, nowrap: true }).text_color(t.dim))));
+  }
+
+  k_effort(n) {
+    const lvl = String(n.p.level ?? "");
+    const g = EFFORT[lvl] ?? "◌";
+    const color = lvl === "max" ? this.tone("warning") : lvl in EFFORT ? this.t.accent : this.t.dim;
+    return this.act(n, div().id(`ef-${n.id}`).flex_none().text_size(12).text_color(color).child(g));
+  }
+
+  // ─── omp's work kinds ────────────────────────────────────────────────────
+
+  statusChip(status, opts = {}) {
+    const t = this.t;
+    if (status === "running" || status === "pending") {
+      return div().flex_none().text_size(12).text_color(t.working ?? t.accent).frames(SPIN.orbit, 90);
+    }
+    if (status === "error") return div().flex_none().text_size(12).text_color(this.tone("error")).child("✕");
+    if (status === "cancelled") return div().flex_none().text_size(12).text_color(t.dim).child("⊘");
+    if (opts.done) return div().flex_none().text_size(12).text_color(this.tone("success")).child("✓");
+    return div();
+  }
+
+  toolTarget(p) {
+    const t = this.t;
+    const tgt = p.target;
+    if (tgt == null) return null;
+    const s = plain(tgt);
+    const mono = this.e.mono;
+    switch (p.targetKind) {
+      case "path": {
+        const cut = s.lastIndexOf("/") + 1;
+        return h_flex().min_w(0).flex_shrink(1).overflow_hidden().font_family(mono).text_size(13)
+          .child(div().flex_shrink(1).min_w(0).truncate().text_color(t.muted).child(s.slice(0, cut)))
+          .child(div().flex_none().text_color(t.foreground).child(s.slice(cut)));
+      }
+      case "command":
+        return div().min_w(0).flex_shrink(1).truncate().font_family(mono).text_size(13).text_color(t.foreground).child(s);
+      case "pattern": case "query":
+        return div().min_w(0).flex_shrink(1).truncate().font_family(mono).text_size(13).text_color(t.accent).child(`“${s}”`);
+      default:
+        return typeof tgt === "string"
+          ? div().min_w(0).flex_shrink(1).truncate().text_size(13.5).text_color(t.muted).child(s)
+          : this.text(tgt, { size: 13.5, nowrap: true }).text_color(t.muted);
+    }
+  }
+
+  k_tool(n) {
+    const t = this.t;
+    const p = n.p;
+    const collapsed = this.collapsed(n);
+    const running = p.status === "running" || p.status === "pending";
+    const error = p.status === "error" || (p.exit != null && p.exit !== 0);
+    const kids = n.c.filter((c) => !c.p.hidden);
+    const card = p.frame !== "inline";
+    const ms = running ? this.age(n, p.age) : p.took;
+    if (running) this.e.ticking = true;
+    const head = h_flex().id(`th-${n.id}`).gap(8).items_center().min_w(0).py(4)
+      .when(!!p.collapsible, (h) => h.cursor_pointer())
+      .child(div().flex_none().w(16).text_size(13).text_color(error ? this.tone("error") : t.muted).child(TOOL_ICON(p.name)))
+      .child(div().flex_none().text_size(14).font_semibold().text_color(t.foreground).child(plain(p.title) || p.name))
+      .when(p.target != null, (h) => h.child(this.toolTarget(p)))
+      .children((p.meta ?? []).map((m, i) => this.text(m, { size: 12, nowrap: true }).font_family(this.e.mono).text_color(t.dim)))
+      .children((p.badges ?? []).map((b, i) => this.k_badge({ id: `${n.id}-b${i}`, p: { text: b.text, tone: b.tone, title: b.title } })))
+      .when(p.exit != null && p.exit !== 0, (h) => h.child(div().px(5).rounded(4).bg(this.tone("error")).text_color(t.background).text_size(11).child(`exit ${p.exit}`)))
+      .when(p.note != null, (h) => h.child(this.text(p.note, { size: 12, nowrap: true }).text_color(t.dim)))
+      .child(div().flex_1())
+      .when(running, (h) => h.child(this.statusChip("running")))
+      .when(ms != null && (running || ms >= 1000), (h) => h.child(div().flex_none().font_family(this.e.mono).text_size(11.5).text_color(t.dim).child(dur(ms))))
+      .when(!!p.collapsible && kids.length > 0, (h) => h.child(div().flex_none().w(12).text_size(11).text_color(t.dim).child(collapsed ? "›" : "⌄")));
+    const tipped = p.intent ? head.tooltip(p.intent) : head;
+    const headEl = p.collapsible ? this.act(n, tipped, { click: (cx) => this.run(n, "toggle", null, cx) }) : this.act(n, tipped);
+    const prev = p.preview;
+    let body = null;
+    if (kids.length && (!collapsed || (prev && prev !== "none"))) {
+      let inner = v_flex().min_w(0).gap(0).children(kids.map((c) => this.toolPart(c, n)));
+      if (collapsed && prev?.lines) inner = inner.max_h(prev.lines * 19 + 24).overflow_hidden();
+      body = v_flex().min_w(0).rounded(8).border_1().border_color(error ? this.tone("error") : t.border).bg(t.surface ?? t.background).overflow_hidden().child(inner);
+    }
+    return v_flex().min_w(0).gap(4).child(headEl).when(!!body, (el) => el.child(body)).when(card && !body && kids.length === 0, (el) => el);
+  }
+
+  /** One child of a tool body: framed sections stacked with dividers. */
+  toolPart(c, tool) {
+    const t = this.t;
+    const role = c.p.role ?? "";
+    if (c.k === "shell" || role.endsWith(".command")) {
+      const cmd = tool.p.command ?? plain(tool.p.target);
+      return h_flex().px(14).py(8).border_b(1).border_color(t.border).font_family(this.e.mono).text_size(13)
+        .child(div().flex_1().min_w(0).text_color(this.tone("warning")).child(cmd));
+    }
+    if (role === "omp.run") {
+      return v_flex().min_w(0).children(c.c.filter((x) => !x.p.hidden).map((x) => this.toolPart(x, tool)));
+    }
+    if (role === "omp.run.foot") {
+      return h_flex().gap(8).items_center().px(14).py(6).border_t(1).border_color(t.border).text_size(12.5).children(this.children(c));
+    }
+    if (c.k === "ansi" || c.k === "code" || c.k === "diff") {
+      return div().min_w(0).px(14).py(8).child(c.k === "ansi" ? this.k_ansi(c) : this.node(c));
+    }
+    if (c.k === "checklist") return div().px(14).py(8).child(this.node(c));
+    return div().min_w(0).px(14).py(8).child(this.node(c));
+  }
+
+  k_checklist(n) {
+    const t = this.t;
+    const p = n.p;
+    const phases = p.phases ?? [];
+    const items = phases.flatMap((ph) => ph.items ?? []);
+    const done = items.filter((i) => i.status === "done" || i.status === "dropped").length;
+    const glyph = (s) => ({ done: ["✓", this.tone("success")], active: ["◐", t.accent], dropped: ["⊘", t.dim], blocked: ["!", this.tone("warning")] }[s] ?? ["○", t.dim]);
+    if (p.mode === "hud") {
+      const active = items.find((i) => i.status === "active");
+      const all = done === items.length;
+      return this.act(n, h_flex().id(`hud-${n.id}`).flex_none().gap(6).items_center().px(10).h(26).rounded(13).text_size(12.5)
+        .cursor_pointer().hover((s) => s.bg(t.hover))
+        .child(div().text_color(all ? this.tone("success") : t.accent).child(all ? "○" : "◐"))
+        .child(div().text_color(t.muted).max_w(320).truncate().child(all ? "All done" : plain(active?.text ?? "Todo")))
+        .child(div().font_family(this.e.mono).text_size(11.5).text_color(t.dim).child(`${done}/${items.length}`)),
+        { click: () => this.e.emit({ ev: "activate", id: n.id, item: "hud" }) });
+    }
+    return v_flex().gap(6).min_w(0)
+      .when(p.mode === "reminder" && p.note != null, (el) => el.child(this.text(p.note, { size: 12 }).text_color(t.dim)))
+      .children(phases.map((ph) => {
+        const key = `ph:${n.id}:${ph.id}`;
+        const f = this.e.folds.get(key);
+        const pd = (ph.items ?? []).filter((i) => i.status === "done" || i.status === "dropped").length;
+        const folded = f ? f.value : !!ph.collapsed;
+        return v_flex().gap(3).min_w(0)
+          .child(h_flex().id(`phh-${ph.id}`).gap(8).items_center().cursor_pointer().on_click((_e, cx) => this.e.toggle(key, !folded, undefined, cx))
+            .child(div().text_size(13).text_color(pd === ph.items?.length ? this.tone("success") : t.accent).child(pd === ph.items?.length ? "○" : "◐"))
+            .child(div().flex_1().min_w(0).child(this.text(ph.title, { size: 13.5 }).text_color(t.muted)))
+            .child(div().font_family(this.e.mono).text_size(11.5).text_color(t.dim).child(`${pd}/${ph.items?.length ?? 0}`)))
+          .when(!folded, (el) => el.children((ph.items ?? []).map((it) => {
+            const [g, c] = glyph(it.status);
+            return v_flex().id(`ci-${it.id}`).pl(22).gap(1)
+              .child(h_flex().gap(8).items_start()
+                .child(div().flex_none().w(12).text_size(12.5).text_color(c).child(g))
+                .child(div().flex_1().min_w(0).child(this.text(it.text, { size: 13.5 }).when(it.status === "done" || it.status === "dropped", (x) => x.text_color(t.muted)).when(it.status === "dropped", (x) => x.line_through()))))
+              .when(it.note != null, (x) => x.child(div().pl(20).child(this.text(it.note, { size: 12 }).text_color(it.status === "blocked" ? this.tone("warning") : t.dim))));
+          })));
+      }));
+  }
+
+  k_agent(n) {
+    const t = this.t;
+    const p = n.p;
+    const running = p.status === "running" || p.status === "pending";
+    const failed = p.status === "failed" || p.status === "aborted";
+    const collapsed = this.collapsed(n);
+    const st = p.stats ?? {};
+    if (running) this.e.ticking = true;
+    const facts = [];
+    if (st.tools != null) facts.push(`${st.tools} tools`);
+    if (st.tokens != null) facts.push(`${tok(st.tokens)} tok`);
+    if (st.cost != null) facts.push(`$${Number(st.cost).toFixed(2)}`);
+    const ms = running && st.age != null ? this.age(n, st.age) : st.took;
+    if (ms != null) facts.push(dur(ms));
+    const head = h_flex().id(`ag-${n.id}`).gap(8).items_center().min_w(0).pl((p.depth ?? 0) * 16)
+      .when(p.collapsible !== false && n.c.length > 0, (h) => h.cursor_pointer())
+      .child(running ? this.statusChip("running") : div().flex_none().text_size(12).text_color(failed ? this.tone("error") : p.status === "done" ? this.tone("success") : t.dim).child(failed ? "✕" : p.status === "done" ? "✓" : "○"))
+      .child(div().flex_none().text_size(13.5).font_semibold().child(p.name ?? ""))
+      .when(!!p.agent, (h) => h.child(this.k_badge({ id: `${n.id}-t`, p: { text: p.agent } })))
+      .when(p.task != null, (h) => h.child(div().flex_1().min_w(0).child(this.text(p.task, { size: 13, nowrap: true }).text_color(t.muted))))
+      .when(p.task == null, (h) => h.child(div().flex_1()))
+      .child(div().flex_none().font_family(this.e.mono).text_size(11.5).text_color(t.dim).child(facts.join(" · ")));
+    return v_flex().gap(3).min_w(0)
+      .child(n.c.length ? this.act(n, head, { click: (cx) => this.run(n, "toggle", null, cx) }) : this.act(n, head))
+      .when(!!p.tool, (el) => el.child(h_flex().gap(6).pl(24 + (p.depth ?? 0) * 16).text_size(12.5).text_color(t.dim)
+        .child(div().child(TOOL_ICON(p.tool.name))).child(div().child(p.tool.name)).when(p.tool.intent != null, (x) => x.child(this.text(p.tool.intent, { size: 12.5, nowrap: true }).text_color(t.dim)))))
+      .when(!collapsed && n.c.length > 0, (el) => el.child(v_flex().gap(6).pl(24).children(this.children(n))));
+  }
+
+  k_chart(n) {
+    const series = n.p.series ?? [];
+    if (!series.length) return this.text(n.p.summary ?? "", { size: 12 });
+    const max = n.p.max ?? Math.max(...series.map((s) => s.value), 1);
+    return v_flex().gap(4).child(h_flex().items_end().gap(2).h(48).children(series.map((s, i) => div().id(`bar${i}`).w(6).h(Math.max(1, (s.value / max) * 48)).bg(this.tone(s.tone, this.t.accent)).when(!!s.title, (el) => el.tooltip(s.title)))))
+      .when(n.p.summary != null, (el) => el.child(this.text(n.p.summary, { size: 12 }).text_color(this.t.muted)));
+  }
+
+  // ─── picker and prefs (data-first sheets) ────────────────────────────────
+
+  k_picker(n) {
+    return this.e.picker(n, this);
+  }
+
+  k_prefs(n) {
+    return this.e.prefs(n, this);
+  }
+
+  // ─── omp roles ───────────────────────────────────────────────────────────
+
+  userTurn(n) {
+    const t = this.t;
+    const tools = n.c.find((c) => c.p.role === "omp.user.tools");
+    const body = n.c.filter((c) => c !== tools && !c.p.hidden);
+    return v_flex().w_full().items_end().gap(4).py(4)
+      .child(this.act(n, v_flex().id(`u-${n.id}`).max_w("78%").px(16).py(10).rounded(16).bg(t.hover ?? t.raised).gap(6).children(body.map((c) => this.node(c)))))
+      .when(!!tools, (el) => el.child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim).opacity(0.8).child(this.node(tools))));
+  }
+
+  assistant(n) {
+    return this.act(n, v_flex().w_full().min_w(0).gap(8).children(this.children(n)));
+  }
+
+  welcome(n) {
+    const lockup = n.c.find((c) => c.p.role === "omp.welcome.lockup");
+    const rest = n.c.filter((c) => c !== lockup && !c.p.hidden);
+    const t = this.t;
+    return v_flex().w_full().items_center().gap(18).py(36)
+      .when(!!lockup, (el) => el.child(h_flex().gap(14).items_center().children(lockup.c.map((c) => {
+        if (c.k === "image") return this.e.logo(56);
+        return v_flex().gap(0).children(c.c.map((x) => x.p.role === "omp.welcome.wordmark"
+          ? div().text_size(40).font_family(this.e.mono).text_color(t.foreground).child(plain(x.p.spans ?? x.p.text))
+          : div().text_size(12).font_family(this.e.mono).text_color(t.dim).child(plain(x.p.spans ?? x.p.text))));
+      }))))
+      .children(rest.map((c) => c.p.role === "omp.welcome.tip"
+        ? h_flex().gap(8).items_center().max_w(560).text_color(t.muted).children(c.c.map((x) => x.k === "icon" ? this.icon(x.p.name, t.dim) : div().text_size(13).text_color(t.muted).child(plain(x.p.spans ?? x.p.text ?? ""))))
+        : this.node(c)));
+  }
+
+  composer(n) {
+    const t = this.t;
+    const meter = n.c.find((c) => c.p.role === "omp.composer.context");
+    const rest = n.c.filter((c) => c !== meter && !c.p.hidden);
+    const tone = n.p.tone ? this.tone(n.p.tone, t.border) : null;
+    return v_flex().w_full().gap(4)
+      .when(!!meter && !meter.p.hidden, (el) => el.child(this.node(meter)))
+      .child(v_flex().id(`cmp-${n.id}`).w_full().gap(10).px(16).pt(14).pb(10).rounded(18).bg(t.surface ?? t.background)
+        .border_1().border_color(tone ?? t.border).shadow_md()
+        .on_mouse_down("left", () => this.e.focusView())
+        .children(rest.map((c) => this.node(c))));
+  }
+
+  askCard(n) {
+    const t = this.t;
+    return v_flex().w_full().gap(10).px(16).py(14).rounded(12).border_1().border_color(t.accent).bg(t.surface ?? t.background)
+      .children(this.children(n));
+  }
+}
+
+export function dur(ms) {
+  if (ms == null || !Number.isFinite(ms)) return "";
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
+  const s = Math.floor(ms / 1000);
+  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, "0")}m`;
+}
+
+function clock(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const mm = String(Math.floor(s / 60) % 60).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function tok(n) {
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${Math.round(n / 1e3)}K`;
+  return String(n);
+}

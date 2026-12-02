@@ -1,0 +1,464 @@
+// omp-native host: runs omp on a pty of its own and speaks the Tern Surface
+// Protocol to it, so omp describes its UI (surfaces of semantic nodes) instead
+// of painting cells. The Herdr view (main.js) connects over a local TCP socket
+// and draws those surfaces natively.
+//
+//   bun host.ts --state <file.json> --blobs <dir> [--appHome <dir>] [--cols N]
+//               [--record <file.jsonl>] -- omp [args...]
+//
+// pty side (omp):   answers the hello probe before the DA1 reply that follows
+//                   it, answers the other probes omp sends (DA1, OSC 11, DSR,
+//                   DECRQM), applies frames to its own copy of each surface's
+//                   document and acknowledges them, stores blobs as files.
+// socket side:      newline-delimited JSON. First line from a client is
+//                   {"t":"auth","token"}; it then gets {"t":"snap"} and every
+//                   message after. Clients send keys ({"t":"in","data"}),
+//                   TSP events ({"t":"ev","ev"}), their width ({"t":"size"}).
+//
+// The state file ({port, token, pid, session}) is how a view finds a running
+// host; it is removed when omp exits.
+
+import { createHash, randomBytes } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as os from "node:os";
+import { TspDoc } from "./doc.js";
+import type { Socket } from "bun";
+import { type OutMsg, OutputParser } from "./wire.ts";
+
+// ─── arguments ──────────────────────────────────────────────────────────────
+const argv = process.argv.slice(2);
+const dash = argv.indexOf("--");
+const opts: Record<string, string> = {};
+for (let i = 0; i < (dash < 0 ? argv.length : dash); i += 2) opts[argv[i]!.replace(/^--/, "")] = argv[i + 1]!;
+const command = dash < 0 ? ["omp"] : argv.slice(dash + 1);
+const statePath = opts.state;
+const blobDir = opts.blobs ?? path.join(os.tmpdir(), "omp-native-blobs");
+const appHome = opts.appHome ?? "";
+const recordPath = opts.record || process.env.OMP_NATIVE_RECORD || "";
+let cols = Number(opts.cols) || 100;
+let rows = 40;
+fs.mkdirSync(blobDir, { recursive: true });
+
+/** Kinds the view draws. omp falls back (other kinds or `rows`) for the rest. */
+const KINDS = [
+  "col", "row", "card", "section", "rule", "spacer", "text", "md", "code", "diff", "ansi", "math",
+  "image", "kv", "table", "tree", "json", "badge", "kbd", "icon", "spinner", "shimmer", "elapsed",
+  "progress", "rate", "list", "item", "tabs", "editor", "input", "button", "status", "seg", "overlay",
+  "toast", "rows", "picker", "prefs", "tool", "checklist", "agent", "meter", "effort",
+];
+const FEATURES = ["blobs", "dock", "adopt", "scroll"];
+
+function record(dir: string, what: unknown) {
+  if (!recordPath) return;
+  try {
+    fs.appendFileSync(recordPath, `${JSON.stringify({ t: Date.now(), dir, ...(what as object) })}\n`);
+  } catch {}
+}
+
+// ─── surfaces ───────────────────────────────────────────────────────────────
+interface Surface {
+  id: string;
+  mode: string;
+  title?: string;
+  role?: string;
+  open: boolean;
+  doc: TspDoc;
+  seq: number;
+}
+const surfaces = new Map<string, Surface>();
+/** Blob id → file path relative to appHome (or absolute when appHome is unknown). */
+const blobs = new Map<string, string>();
+let title = "omp";
+let status = ""; // OSC 7501 state
+let exited: number | null = null;
+let surfacesSeen = false;
+
+const MIME_EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg" };
+
+for (const f of fs.readdirSync(blobDir)) {
+  const m = /^([0-9a-f]{64})\.\w+$/.exec(f);
+  if (m) blobs.set(m[1]!, blobRef(path.join(blobDir, f)));
+}
+
+function blobRef(abs: string): string {
+  const home = appHome.replace(/\/+$/, "");
+  return home && abs.startsWith(`${home}/`) ? abs.slice(home.length + 1) : abs;
+}
+
+// ─── the program ────────────────────────────────────────────────────────────
+const parser = new OutputParser();
+const env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" } as Record<string, string>;
+delete env.TERM_PROGRAM; // not Tern: no optimistic start, omp waits for the real hello reply
+delete env.OMPCODE;
+// The Herdr lab runs its core under a scratch HOME; omp keeps the real one (auth, sessions).
+const ompHome = process.env.OMP_NATIVE_HOME || os.homedir();
+env.HOME = ompHome;
+delete env.OMP_NATIVE_HOME;
+const proc = Bun.spawn(command, {
+  cwd: process.cwd(),
+  env,
+  terminal: {
+    cols,
+    rows,
+    data(_term, data) {
+      for (const m of parser.push(data)) onOutput(m);
+    },
+  },
+});
+
+function toPty(s: string) {
+  if (exited !== null) return;
+  proc.terminal!.write(s);
+}
+
+function sendEvent(ev: Record<string, unknown>) {
+  record("in", { verb: "e", body: ev });
+  toPty(`\x1b_tsp;e;${JSON.stringify(ev)}\x1b\\`);
+}
+
+function reply(r: Record<string, unknown>) {
+  record("in", { verb: "r", body: r });
+  toPty(`\x1b_tsp;r;${JSON.stringify(r)}\x1b\\`);
+}
+
+type Json = Record<string, unknown>;
+
+function onOutput(m: OutMsg) {
+  switch (m.type) {
+    case "tsp":
+      onTsp(m.verb, m.params, m.body);
+      return;
+    case "da1":
+      toPty("\x1b[?62;22;52c");
+      return;
+    case "da2":
+      toPty("\x1b[>1;10;0c");
+      return;
+    case "osc11":
+      toPty("\x1b]11;rgb:1c1c/1e1e/2424\x1b\\");
+      return;
+    case "osc10":
+      toPty("\x1b]10;rgb:dada/dcdc/e0e0\x1b\\");
+      return;
+    case "dsr":
+      toPty(`\x1b[${rows};1R`);
+      return;
+    case "decrqm":
+      toPty(`\x1b[?${m.mode};0$y`);
+      return;
+    case "title":
+      title = m.text;
+      broadcast({ t: "title", title });
+      return;
+    case "status":
+      status = m.text;
+      broadcast({ t: "status", status });
+      return;
+    case "clipboard":
+      broadcast({ t: "clipboard", text: m.text });
+      return;
+    case "text":
+      broadcast({ t: "grid", text: m.text });
+      return;
+  }
+}
+
+function onTsp(verb: string, params: Record<string, string>, body: string) {
+  if (verb === "b") {
+    onBlob(params, body);
+    return;
+  }
+  let value: Json;
+  try {
+    value = asJson(JSON.parse(body));
+  } catch (e) {
+    sendEvent({ ev: "error", msg: `malformed ${verb} body: ${String(e)}` });
+    return;
+  }
+  record("out", { verb, body: value });
+  switch (verb) {
+    case "q":
+      if (value.q === "hello") {
+        reply({
+          r: "hello", v: 1, term: "herdr-omp-native", ver: "0.1.0", kinds: KINDS, features: FEATURES,
+          apc: 65536, credits: 4, cols, cell: { w: 8, h: 17 }, dark: true, reduceMotion: false, hour12: false,
+        });
+      } else if (value.q === "blobs") {
+        const ids: string[] = Array.isArray(value.ids) ? value.ids : [];
+        reply({ r: "blobs", have: ids.filter((id) => blobs.has(id)) });
+      }
+      return;
+    case "o": {
+      const id = String(value.id ?? "");
+      if (!id) return sendEvent({ ev: "error", msg: "o without id" });
+      const old = surfaces.get(id);
+      if (value.adopt) {
+        if (!old) return sendEvent({ ev: "gone", ids: [id] });
+        old.open = true;
+        if (typeof value.title === "string") old.title = value.title;
+        if (typeof value.role === "string") old.role = value.role;
+        // Close dropped the live-only regions; the program adds them again.
+        for (const r of ["dock", "layer"]) if (old.doc.get(r)) old.doc.applyOp(["del", r]);
+        broadcast({ t: "o", sf: surfaceWire(old) });
+        return;
+      }
+      const mode = value.mode === "screen" ? "screen" : "inline";
+      // A new surface replaces the live one of its mode; a new inline one also drops a screen.
+      for (const s of [...surfaces.values()]) {
+        if (!s.open) continue;
+        if (s.mode === mode || (mode === "inline" && s.mode === "screen")) closeSurface(s, false);
+      }
+      const s: Surface = { id, mode, title: value.title as string | undefined, role: value.role as string | undefined, open: true, doc: new TspDoc(id), seq: 0 };
+      surfaces.set(id, s);
+      surfacesSeen = true;
+      broadcast({ t: "o", sf: surfaceWire(s) });
+      sendEvent({ ev: "resize", sf: id, cols, cell: { w: 8, h: 17 }, visible: true });
+      return;
+    }
+    case "x": {
+      const s = surfaces.get(String(value.id));
+      if (s) closeSurface(s, value.keep !== false);
+      return;
+    }
+    case "f": {
+      const s = surfaces.get(String(value.sf));
+      if (!s || !s.open) return sendEvent({ ev: "error", sf: value.sf, s: value.s, msg: "unknown or closed surface" });
+      const seq = Number(value.s) || 0;
+      const errors = s.doc.applyOps(value.ops);
+      // (applyOps reports a non-array `ops` as one error)
+      for (const e of errors) sendEvent({ ev: "error", sf: s.id, s: value.s, op: e.op, msg: e.msg });
+      s.seq = seq;
+      broadcast({ t: "f", sf: s.id, s: seq, ops: value.ops });
+      sendEvent({ ev: "ack", sf: s.id, s: seq });
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+function asJson(v: unknown): Json {
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("not an object");
+  return v as Json;
+}
+
+function closeSurface(s: Surface, keep: boolean) {
+  s.open = false;
+  if (!keep || s.mode === "screen") surfaces.delete(s.id);
+  else for (const r of ["dock", "layer"]) if (s.doc.get(r)) s.doc.applyOp(["del", r]);
+  broadcast({ t: "x", id: s.id, keep: keep && s.mode !== "screen" });
+}
+
+function onBlob(params: Record<string, string>, body: string) {
+  const bytes = Buffer.from(body, "base64");
+  const id = createHash("sha256").update(bytes).digest("hex");
+  const ext = MIME_EXT[params.mime ?? ""] ?? "bin";
+  const file = path.join(blobDir, `${id}.${ext}`);
+  try {
+    if (!fs.existsSync(file)) {
+      fs.writeFileSync(`${file}.tmp`, bytes);
+      fs.renameSync(`${file}.tmp`, file);
+    }
+  } catch (e) {
+    console.error("blob write failed", e);
+    return;
+  }
+  record("out", { verb: "b", params, bytes: bytes.length });
+  blobs.set(id, blobRef(file));
+  if (params.id && params.id !== id) blobs.set(params.id, blobRef(file));
+  broadcast({ t: "blob", id, path: blobs.get(id) });
+  if (params.id && params.id !== id) broadcast({ t: "blob", id: params.id, path: blobs.get(id) });
+}
+
+function surfaceWire(s: Surface) {
+  return { id: s.id, mode: s.mode, title: s.title, role: s.role, open: s.open, seq: s.seq, doc: s.doc.snapshot() };
+}
+
+// ─── clients ────────────────────────────────────────────────────────────────
+const token = randomBytes(16).toString("hex");
+interface ClientData {
+  authed: boolean;
+  buf: string;
+  pending: string[];
+}
+const clients = new Set<Socket<ClientData>>();
+
+function snapshot() {
+  return {
+    t: "snap",
+    surfaces: [...surfaces.values()].map(surfaceWire),
+    blobs: Object.fromEntries(blobs),
+    title,
+    status,
+    exited,
+    cols,
+    grid: gridTail,
+  };
+}
+
+function send(sock: Socket<ClientData>, msg: unknown) {
+  const line = `${JSON.stringify(msg)}\n`;
+  const d = sock.data;
+  if (d.pending.length) {
+    d.pending.push(line);
+    return;
+  }
+  const n = sock.write(line);
+  if (n < Buffer.byteLength(line)) d.pending.push(Buffer.from(line).subarray(Math.max(0, n)).toString());
+}
+
+let gridTail = "";
+function broadcast(msg: { t: string; [k: string]: unknown }) {
+  if (msg.t === "grid") {
+    gridTail = (gridTail + String(msg.text)).slice(-8000);
+    if (surfacesSeen && [...surfaces.values()].some((s) => s.open && !s.doc.suspended)) return;
+  }
+  for (const c of clients) if (c.data.authed) send(c, msg);
+}
+
+function onClientLine(sock: Socket<ClientData>, line: string) {
+  let msg: Json;
+  try {
+    msg = asJson(JSON.parse(line));
+  } catch {
+    return;
+  }
+  if (!sock.data.authed) {
+    if (msg?.t !== "auth" || msg.token !== token) {
+      sock.end();
+      return;
+    }
+    sock.data.authed = true;
+    send(sock, snapshot());
+    return;
+  }
+  switch (msg.t) {
+    case "in":
+      if (typeof msg.data === "string") toPty(msg.data);
+      return;
+    case "ev":
+      if (msg.ev && typeof msg.ev === "object" && typeof (msg.ev as Json).ev === "string") sendEvent(msg.ev as Json);
+      return;
+    case "size": {
+      const c = Math.max(20, Math.min(400, Math.floor(Number(msg.cols) || cols)));
+      const r = Math.max(5, Math.min(200, Math.floor(Number(msg.rows) || rows)));
+      if (c === cols && r === rows) return;
+      cols = c;
+      rows = r;
+      proc.terminal!.resize(cols, rows);
+      for (const s of surfaces.values()) if (s.open) sendEvent({ ev: "resize", sf: s.id, cols, cell: { w: 8, h: 17 }, visible: true });
+      return;
+    }
+    case "kill":
+      proc.kill("SIGTERM");
+      return;
+  }
+}
+
+const server = Bun.listen<ClientData>({
+  hostname: "127.0.0.1",
+  port: 0,
+  socket: {
+    open(sock) {
+      sock.data = { authed: false, buf: "", pending: [] };
+      clients.add(sock);
+    },
+    data(sock, data) {
+      sock.data.buf += data.toString();
+      let nl: number;
+      while ((nl = sock.data.buf.indexOf("\n")) >= 0) {
+        const line = sock.data.buf.slice(0, nl);
+        sock.data.buf = sock.data.buf.slice(nl + 1);
+        if (line.trim()) onClientLine(sock, line);
+      }
+    },
+    drain(sock) {
+      const d = sock.data;
+      while (d.pending.length) {
+        const line = d.pending[0]!;
+        const n = sock.write(line);
+        if (n < Buffer.byteLength(line)) {
+          d.pending[0] = Buffer.from(line).subarray(Math.max(0, n)).toString();
+          return;
+        }
+        d.pending.shift();
+      }
+    },
+    close(sock) {
+      clients.delete(sock);
+    },
+    error(sock) {
+      clients.delete(sock);
+    },
+  },
+});
+
+// ─── state file and session tracking ───────────────────────────────────────
+const started = Date.now();
+let session: string | null = opts.resume || null;
+
+function writeState() {
+  if (!statePath) return;
+  const st = { port: server.port, token, pid: process.pid, omp: proc.pid, session, cwd: process.cwd(), started };
+  fs.mkdirSync(path.dirname(statePath), { recursive: true });
+  fs.writeFileSync(`${statePath}.tmp`, JSON.stringify(st));
+  fs.renameSync(`${statePath}.tmp`, statePath);
+  // Outlives the host: the next host for this pane resumes it.
+  if (session) fs.writeFileSync(`${statePath}.session`, session);
+}
+writeState();
+console.log(`omp-native host on 127.0.0.1:${server.port}, omp pid ${proc.pid}`);
+
+/** omp's session file: the newest .jsonl under ~/.omp/agent/sessions/*\/ written since we started. */
+function findSession(): string | null {
+  const root = path.join(ompHome, ".omp", "agent", "sessions");
+  let best: { f: string; m: number } | null = null;
+  try {
+    for (const d of fs.readdirSync(root)) {
+      const dir = path.join(root, d);
+      let names: string[];
+      try {
+        names = fs.readdirSync(dir);
+      } catch {
+        continue;
+      }
+      for (const n of names) {
+        if (!n.endsWith(".jsonl")) continue;
+        const f = path.join(dir, n);
+        const st = fs.statSync(f);
+        if (st.birthtimeMs < started - 2000 && st.mtimeMs < started) continue;
+        if (st.mtimeMs < started) continue;
+        const head = fs.readFileSync(f, "utf8").slice(0, 4000).split("\n")[0] ?? "";
+        if (!head.includes(JSON.stringify(process.cwd()).slice(1, -1))) continue;
+        if (!best || st.mtimeMs > best.m) best = { f, m: st.mtimeMs };
+      }
+    }
+  } catch {}
+  return best?.f ?? null;
+}
+
+const sessionTimer = setInterval(() => {
+  const f = findSession();
+  if (f && f !== session) {
+    session = f;
+    writeState();
+  }
+}, 5000);
+
+proc.exited.then((code) => {
+  exited = code ?? 0;
+  clearInterval(sessionTimer);
+  broadcast({ t: "exit", code: exited });
+  try {
+    if (statePath) fs.unlinkSync(statePath);
+  } catch {}
+  setTimeout(() => process.exit(0), 300);
+});
+
+for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+  process.on(sig, () => {
+    proc.kill("SIGTERM");
+    setTimeout(() => proc.kill("SIGKILL"), 3000);
+  });
+}

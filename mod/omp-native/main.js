@@ -1,0 +1,498 @@
+// omp-native: omp's own native UI (the Tern Surface Protocol surfaces it
+// describes) drawn in a Herdr tab.
+//
+//   mod.open / palette "omp (native): new session"  → opens a tab whose pane is
+//                                                    this mod, then closes itself
+//   a pane with props { id, cwd }                    → that session
+//
+// The session lives in a host process (host.ts under bun, a background
+// herdr-core terminal) that runs omp on its own pty, answers its TSP probe and
+// keeps its surfaces. This view connects to the host over a local TCP socket,
+// mirrors the documents and sends keys and pointer events back.
+
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex, ScrollHandle } from "gpui-base";
+import { hc, exec, run, theme, props, closeOverlay, appHome, home, focused, spaces, readTextFile, writeTextFile, settings, checking, nextCommand, fonts } from "herdr";
+import net from "net";
+import { Buffer } from "buffer";
+import { TspDoc, plain } from "./doc.js";
+import { keyBytes, pasteBytes } from "./keys.js";
+import { parseAnsi } from "./ansi.js";
+import { Renderer } from "./render.js";
+import { drawPicker, drawPrefs } from "./sheets.js";
+
+const MOD = "omp-native";
+const LOGO = `mods/${MOD}/logo.svg`;
+/** Top-level transcript entries drawn at once; older ones behind "Show earlier". */
+const WINDOW = 160;
+const COLUMN = 860;
+
+const home_ = () => appHome().replace(/\/+$/, "");
+const dataDir = () => `${home_()}/data/${MOD}`;
+
+/** Splits a byte stream into lines (ASCII "\n" never sits inside a UTF-8 sequence). */
+class Lines {
+  constructor() {
+    this.rest = new Uint8Array(0);
+  }
+  push(chunk) {
+    let buf = chunk;
+    if (this.rest.length) {
+      buf = new Uint8Array(this.rest.length + chunk.length);
+      buf.set(this.rest, 0);
+      buf.set(chunk, this.rest.length);
+    }
+    const last = buf.lastIndexOf(10);
+    if (last < 0) {
+      this.rest = buf;
+      return [];
+    }
+    this.rest = buf.slice(last + 1);
+    return Buffer.from(buf.subarray(0, last)).toString("utf8").split("\n").filter((l) => l.length);
+  }
+}
+
+export default class OmpNative extends View {
+  init(_props, cx) {
+    const p = props() ?? {};
+    if (!p.id) {
+      this.launcher = true;
+      if (checking()) return;
+      const cwd = focused()?.cwd || spaces().find((s) => s.active)?.folder || home();
+      run("tab.new", { name: "omp", mod: MOD, props: { id: Date.now().toString(36), cwd } });
+      if (p.overlay) closeOverlay(p.overlay);
+      return;
+    }
+    this.id = String(p.id);
+    this.cwd = p.cwd || home();
+    this.surfaces = new Map(); // id → { id, mode, role, title, open, doc }
+    this.blobs = new Map();
+    this.title = "omp";
+    this.status = "";
+    this.grid = "";
+    this.phase = "connecting"; // connecting | starting | live | exited | lost
+    this.error = null;
+    this.exitCode = null;
+    this.folds = new Map();
+    this.menu = null;
+    this.windowSize = WINDOW;
+    this.follow = true;
+    this.size = null;
+    this.sentSize = null;
+    this.ticking = false;
+    this.pickerSel = new Map();
+    this.fh = cx.focus_handle();
+    this.mainScroll = ScrollHandle.new();
+    this.pickerScroll = ScrollHandle.new();
+    const nerd = fonts().find((f) => /^Symbols Nerd Font/.test(f)) ?? fonts().find((f) => /Nerd Font Mono$/.test(f)) ?? fonts().find((f) => /Nerd Font/.test(f));
+    this.nerd = nerd ?? null;
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "focus") this.fh.focus();
+        cx.notify();
+      }
+    });
+    cx.timer.every(500, (cx) => {
+      if (this.ticking) cx.notify();
+    });
+    cx.spawn(async (cx) => this.connect(cx));
+  }
+
+  get statePath() {
+    return `${dataDir()}/${this.id}.json`;
+  }
+
+  async readJson(path) {
+    try {
+      const t = await readTextFile(path);
+      return t ? JSON.parse(t) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async which(cmd) {
+    try {
+      const r = await exec("sh", ["-lc", `command -v ${cmd}`]);
+      return r.stdout.trim().split("\n").pop() || cmd;
+    } catch {
+      return cmd;
+    }
+  }
+
+  async startHost(cx) {
+    this.phase = "starting";
+    cx.notify();
+    const session = (await readTextFile(`${this.statePath}.session`).catch(() => null))?.trim();
+    const bun = await this.which("bun");
+    const omp = await this.which("omp");
+    const args = ["run", "--bg", "--json", "--no-parent", "--rm", "--name", `omp-native-${this.id}`.slice(0, 32), "--cwd", this.cwd, "--label", `omp-native=${this.id}`,
+      "--", bun, `${home_()}/mods/${MOD}/host.ts`, "--state", this.statePath, "--blobs", `${dataDir()}/blobs`, "--appHome", home_(),
+      "--", omp, ...(session ? ["--resume", session] : [])];
+    const r = await hc(args);
+    if (r.code !== 0) throw new Error(r.stderr?.trim() || r.stdout?.trim() || "could not start the omp host");
+    for (let i = 0; i < 120; i++) {
+      await cx.sleep(250);
+      const st = await this.readJson(this.statePath);
+      if (st?.port) return st;
+    }
+    throw new Error("the omp host did not come up in 30 s");
+  }
+
+  async connect(cx) {
+    this.phase = "connecting";
+    this.error = null;
+    cx.notify();
+    try {
+      let st = await this.readJson(this.statePath);
+      let sock = st?.port ? await net.connect("127.0.0.1", st.port).catch(() => null) : null;
+      if (!sock) {
+        st = await this.startHost(cx);
+        sock = await net.connect("127.0.0.1", st.port);
+      }
+      await sock.write(`${JSON.stringify({ t: "auth", token: st.token })}\n`);
+      this.sock = sock;
+      this.phase = "live";
+      this.sentSize = null;
+      this.sendSize();
+      cx.notify();
+      const lines = new Lines();
+      for (;;) {
+        let chunk;
+        try {
+          chunk = await sock.read(262144);
+        } catch (e) {
+          if (/timed out/i.test(String(e?.message ?? e))) continue;
+          throw e;
+        }
+        if (chunk === null) break;
+        const atEnd = this.atEnd();
+        for (const line of lines.push(chunk)) {
+          try {
+            this.onMessage(JSON.parse(line), cx);
+          } catch (e) {
+            console.warn("omp-native: bad message", String(e));
+          }
+        }
+        if (atEnd) this.follow = true;
+        cx.notify();
+      }
+      if (this.phase === "live") this.phase = "lost";
+    } catch (e) {
+      this.error = String(e?.message ?? e);
+      this.phase = "lost";
+    }
+    this.sock = null;
+    cx.notify();
+  }
+
+  atEnd() {
+    const h = this.mainScroll;
+    const off = h.offset().y;
+    const view = h.viewport_size().height;
+    const content = h.content_size().height;
+    return content <= 0 || off + view >= content - 48;
+  }
+
+  onMessage(m, cx) {
+    switch (m.t) {
+      case "snap":
+        this.surfaces.clear();
+        for (const s of m.surfaces ?? []) this.addSurface(s);
+        this.blobs = new Map(Object.entries(m.blobs ?? {}));
+        this.title = m.title ?? this.title;
+        this.status = m.status ?? "";
+        this.grid = m.grid ?? "";
+        if (m.exited != null) {
+          this.phase = "exited";
+          this.exitCode = m.exited;
+        }
+        return;
+      case "o":
+        this.addSurface(m.sf);
+        return;
+      case "x": {
+        const s = this.surfaces.get(m.id);
+        if (!s) return;
+        if (!m.keep) this.surfaces.delete(m.id);
+        else s.open = false;
+        return;
+      }
+      case "f": {
+        const s = this.surfaces.get(m.sf);
+        if (s) s.doc.applyOps(m.ops);
+        return;
+      }
+      case "blob":
+        this.blobs.set(m.id, m.path);
+        return;
+      case "title":
+        this.title = m.title;
+        return;
+      case "status":
+        this.status = m.status;
+        return;
+      case "grid":
+        this.grid = (this.grid + m.text).slice(-8000);
+        return;
+      case "clipboard":
+        cx.write_to_clipboard(m.text);
+        return;
+      case "session":
+        return;
+      case "exit":
+        this.phase = "exited";
+        this.exitCode = m.code;
+        return;
+    }
+  }
+
+  addSurface(s) {
+    this.surfaces.set(s.id, { id: s.id, mode: s.mode, role: s.role, title: s.title, open: s.open !== false, doc: TspDoc.fromSnapshot(s.id, s.doc) });
+  }
+
+  /** The surface on screen: an open screen surface covers the inline one. */
+  active() {
+    let inline = null;
+    for (const s of this.surfaces.values()) {
+      if (s.open && s.mode === "screen") return s;
+      if (s.open && s.mode === "inline") inline = s;
+    }
+    return inline ?? [...this.surfaces.values()].pop() ?? null;
+  }
+
+  send(msg) {
+    this.sock?.write(`${JSON.stringify(msg)}\n`).catch(() => {});
+  }
+
+  emit(sf, ev) {
+    this.send({ t: "ev", ev: { sf: sf.id, ...ev } });
+  }
+
+  sendSize() {
+    if (!this.size || !this.sock) return;
+    const zoom = Number(settings().zoom) || 1;
+    const w = Math.min(this.size.width / zoom, COLUMN) - 32;
+    const cols = Math.max(40, Math.floor(w / 7.8));
+    const rows = Math.max(10, Math.floor(this.size.height / zoom / 18));
+    if (this.sentSize?.cols === cols && this.sentSize?.rows === rows) return;
+    this.sentSize = { cols, rows };
+    this.send({ t: "size", cols, rows });
+  }
+
+  async close() {
+    // The pane went: end the session (omp has saved it; reopening resumes it).
+    if (this.sock) {
+      await this.sock.write(`${JSON.stringify({ t: "kill" })}\n`).catch(() => {});
+      return;
+    }
+  }
+
+  // ─── input ───────────────────────────────────────────────────────────────
+
+  onKey(e, cx) {
+    if (this.phase !== "live") {
+      if (this.phase === "exited" && e.key === "enter") this.restart(cx);
+      return;
+    }
+    if (this.menu && e.key === "escape") {
+      this.menu = null;
+      cx.stop_propagation();
+      cx.notify();
+      return;
+    }
+    const m = e.modifiers ?? {};
+    if (m.control && !m.alt && String(e.key).toLowerCase() === "v") {
+      const text = cx.read_from_clipboard();
+      // Text pastes as the terminal would; without text omp reads the clipboard itself (images).
+      this.send({ t: "in", data: text != null && text !== "" ? pasteBytes(text) : "\x16" });
+      cx.stop_propagation();
+      return;
+    }
+    const bytes = keyBytes(e);
+    if (bytes == null) return;
+    this.send({ t: "in", data: bytes });
+    cx.stop_propagation();
+  }
+
+  restart(cx) {
+    this.surfaces.clear();
+    this.exitCode = null;
+    this.grid = "";
+    cx.spawn(async (cx) => this.connect(cx));
+  }
+
+  // ─── drawing ─────────────────────────────────────────────────────────────
+
+  logo(size) {
+    const t = theme();
+    return svg(LOGO).size(size).flex_none().text_color(t.foreground);
+  }
+
+  env(sf, t) {
+    const view = this;
+    return {
+      t,
+      mono: settings().font_family || "JetBrains Mono",
+      nerd: this.nerd,
+      sf,
+      doc: sf.doc,
+      now: Date.now(),
+      focused: this.fh.is_focused(),
+      folds: this.folds,
+      ticking: false,
+      cellScale: 1,
+      emit: (ev) => view.emit(sf, ev),
+      copy: (text, cx) => cx?.write_to_clipboard(text),
+      open: (url) => { exec("xdg-open", [url]).catch(() => {}); },
+      toggle: (id, value, base, cx) => { view.folds.set(id, { value, base }); cx?.notify(); },
+      blob: (id) => view.blobs.get(id) ?? null,
+      logo: (size) => view.logo(size),
+      focusView: () => view.fh.focus(),
+      openMenu: (id, items) => { view.menu = { sf: sf.id, id, items }; },
+      picker: (n, R) => drawPicker(n, R, this.sheetEnv(R)),
+      prefs: (n, R) => drawPrefs(n, R, this.sheetEnv(R)),
+    };
+  }
+
+  sheetEnv(R) {
+    return {
+      emit: (ev) => R.e.emit(ev),
+      pickerScroll: this.pickerScroll,
+      pickerSelected: (id, index, item) => {
+        if (index < 0) return;
+        if (this.pickerSel.get(id) !== item) {
+          this.pickerSel.set(id, item);
+          this.pickerScroll.scroll_to_item(index);
+        }
+      },
+    };
+  }
+
+  render(cx) {
+    const t = theme();
+    if (this.launcher) return div();
+    const root = v_flex().id("root").size_full().relative().bg(t.background).text_color(t.foreground)
+      .track_focus(this.fh)
+      .on_key_down((e, cx) => this.onKey(e, cx))
+      .on_mouse_down("left", (_e, cx) => { this.fh.focus(); if (this.menu) { this.menu = null; cx.notify(); } })
+      .on_size_change((size, cx) => { this.size = size; this.sendSize(); cx.notify(); });
+    const sf = this.active();
+    if (!sf || this.phase !== "live" && this.phase !== "exited" || sf.doc.root.c.length === 0) {
+      return root.child(this.placeholder(t));
+    }
+    const env = this.env(sf, t);
+    const R = new Renderer(env);
+    const doc = sf.doc;
+    const main = doc.region("main");
+    const dock = doc.region("dock");
+    const layer = doc.region("layer");
+    const items = (main?.c ?? []).filter((c) => !c.p.hidden);
+    const from = Math.max(0, items.length - this.windowSize);
+    const shown = items.slice(from);
+    const center = (el, key) => h_flex().id(key).w_full().justify_center().px(24).child(v_flex().w_full().max_w(COLUMN).min_w(0).child(el));
+    const screen = sf.mode === "screen";
+    const rows = [];
+    if (from > 0) {
+      rows.push(center(div().id("earlier").self_center().px(12).py(4).rounded(12).text_size(12).text_color(t.muted).cursor_pointer()
+        .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.windowSize += WINDOW; this.follow = false; cx.notify(); })
+        .child(`Show ${Math.min(WINDOW, from)} earlier`), "row-earlier"));
+    }
+    shown.forEach((c) => rows.push(center(R.node(c), `row-${c.id}`)));
+    rows.push(div().id("row-end").h(screen ? 12 : 20));
+    const mainEl = v_flex().id("main").flex_1().min_h(0).w_full().gap(14).pt(screen ? 12 : 28).overflow_y_scroll().track_scroll(this.mainScroll)
+      .children(rows);
+    if (this.follow) {
+      this.mainScroll.scroll_to_item(rows.length - 1);
+      this.follow = false;
+    }
+    // Overlays: caret-anchored ones (completions) sit on the composer; sheets and
+    // dialogs float over everything.
+    const floating = [];
+    const docked = [];
+    for (const c of layer?.c ?? []) {
+      if (c.p.hidden) continue;
+      if (c.k === "overlay" && c.p.anchor && typeof c.p.anchor === "object" && c.p.anchor.caret) docked.push(c);
+      else floating.push(c);
+    }
+    const dockKids = (dock?.c ?? []).filter((c) => !c.p.hidden);
+    const dockEl = dockKids.length || docked.length
+      ? h_flex().id("dock").w_full().justify_center().px(24).pb(14).pt(6)
+        .child(v_flex().w_full().max_w(COLUMN).min_w(0).gap(6)
+          .children(docked.map((c) => div().w_full().max_h(320).child(R.node(c))))
+          .children(dockKids.map((c) => R.node(c))))
+      : null;
+    let el = root.child(mainEl).when(!!dockEl, (r) => r.child(dockEl));
+    for (const c of floating) el = el.child(this.floating(R, c, t));
+    if (this.menu && this.menu.sf === sf.id) el = el.child(this.menuEl(sf, t));
+    if (this.phase === "exited") el = el.child(this.exitBar(t));
+    this.ticking = env.ticking;
+    return el;
+  }
+
+  floating(R, c, t) {
+    const p = c.p;
+    if (c.k === "picker" || c.k === "prefs") {
+      const size = p.size ?? "lg";
+      const w = size === "screen" ? "100%" : size === "md" ? 820 : 1040;
+      return div().id(`fl-${c.id}`).absolute().inset_0().flex().items_center().justify_center().p(size === "screen" ? 0 : 28).bg("#00000033")
+        .child(v_flex().w(w).max_w("100%").h(size === "md" ? "70%" : "86%").child(R.node(c)));
+    }
+    if (c.k === "toast") return div().id(`fl-${c.id}`).absolute().top(16).right(16).child(R.node(c));
+    if (c.k === "overlay") {
+      const anchor = typeof p.anchor === "string" ? p.anchor : "center";
+      const w = p.size === "sm" ? 380 : p.size === "lg" ? 860 : p.size === "full" ? "100%" : 600;
+      let box = div().id(`fl-${c.id}`).absolute().inset_0().flex().justify_center().p(24)
+        .when(anchor === "top", (b) => b.items_start().pt(48)).when(anchor === "bottom", (b) => b.items_end().pb(140)).when(anchor === "center", (b) => b.items_center())
+        .when(!!p.modal || p.size === "full", (b) => b.bg("#00000040"));
+      return box.child(v_flex().w(w).max_w("100%").max_h("88%").child(R.node(c)));
+    }
+    return div().id(`fl-${c.id}`).absolute().inset_0().flex().items_center().justify_center().child(v_flex().max_w(COLUMN).child(R.node(c)));
+  }
+
+  menuEl(sf, t) {
+    const items = this.menu.items;
+    return div().id("menu-veil").absolute().inset_0().flex().items_center().justify_center()
+      .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.menu = null; cx.notify(); })
+      .child(v_flex().id("menu").min_w(220).p(4).rounded(10).bg(t.popover ?? t.surface).border_1().border_color(t.border).shadow_lg()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .children(items.filter((it) => it !== "-").map((it, i) => {
+          const o = typeof it === "string" ? { id: it, label: it.replace(/[-_]/g, " ").replace(/^./, (c) => c.toUpperCase()) } : it;
+          return h_flex().id(`mi-${i}`).gap(8).px(10).h(28).items_center().rounded(6).text_size(13).cursor_pointer()
+            .when(!!o.danger, (el) => el.text_color(t.ansi1 ?? t.blocked)).hover((s) => s.bg(t.hover))
+            .child(div().flex_1().child(o.label ?? o.id)).when(!!o.detail, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(o.detail)))
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              const id = this.menu.id;
+              this.menu = null;
+              this.emit(sf, { ev: "action", id, act: o.id });
+              cx.notify();
+            });
+        })));
+  }
+
+  exitBar(t) {
+    return div().absolute().bottom(16).left(0).right(0).flex().justify_center()
+      .child(h_flex().id("exited").gap(10).items_center().px(14).py(8).rounded(10).bg(t.popover ?? t.surface).border_1().border_color(t.border).shadow_md().text_size(13)
+        .child(div().text_color(t.muted).child(`omp exited${this.exitCode ? ` (${this.exitCode})` : ""}`))
+        .child(div().id("restart").px(10).h(26).flex().items_center().rounded(6).bg(t.solid ?? t.accent).text_color(t.solid_foreground ?? t.background).cursor_pointer()
+          .on_click((_e, cx) => this.restart(cx)).child("Start again")));
+  }
+
+  placeholder(t) {
+    const label = { connecting: "Connecting…", starting: "Starting omp…", live: "Waiting for omp…", lost: "Lost the omp host", exited: "omp exited" }[this.phase] ?? "";
+    const grid = this.grid.trim() ? parseAnsi(this.grid).slice(-30) : [];
+    return v_flex().size_full().items_center().justify_center().gap(16)
+      .child(h_flex().gap(14).items_center().child(this.logo(44)).child(div().text_size(32).font_family(settings().font_family || "JetBrains Mono").child("omp")))
+      .child(h_flex().gap(8).items_center().text_size(13).text_color(t.muted)
+        .when(this.phase === "connecting" || this.phase === "starting" || this.phase === "live", (el) => el.child(div().frames(["◜", "◠", "◝", "◞", "◡", "◟"], 90)))
+        .child(label))
+      .when(!!this.error, (el) => el.child(div().max_w(640).text_size(12).text_color(t.ansi1 ?? t.blocked).child(this.error)))
+      .when(grid.length > 0, (el) => el.child(v_flex().max_w(760).max_h(300).overflow_y_scroll().p(10).rounded(8).bg(t.surface).font_family(settings().font_family || "JetBrains Mono").text_size(12)
+        .children(grid.map((runs, i) => div().id(`g${i}`).whitespace_nowrap().child(runs.map((r) => r.text).join("") || " ")))))
+      .when(this.phase === "lost" || this.phase === "exited", (el) => el.child(div().id("retry").px(12).h(28).flex().items_center().rounded(7).bg(t.solid ?? t.accent)
+        .text_color(t.solid_foreground ?? t.background).text_size(13).cursor_pointer().on_click((_e, cx) => this.restart(cx)).child(this.phase === "lost" ? "Reconnect" : "Start again")));
+  }
+}
