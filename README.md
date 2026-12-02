@@ -76,3 +76,7 @@ No network access of its own; omp does what omp does.
 `scripts/drive.ts <state.json> type:… key:enter sleep:… dump:<id>` drives a running host
 and prints its document; `scripts/fake-picker.ts` draws an agent hub for layout checks;
 `scripts/xlab` and `scripts/xin` drive a Herdr window on a hidden Xwayland with real input.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
