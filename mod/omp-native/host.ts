@@ -388,21 +388,21 @@ function onTsp(verb: string, params: Record<string, string>, body: string) {
       const old = surfaces.get(id);
       if (value.adopt) {
         if (!old) return sendEvent({ ev: "gone", ids: [id] });
+        // Adopting the live one does nothing; otherwise it takes over like a new surface.
+        if (old.open) return;
+        replaceLive(old.mode, id);
         old.open = true;
         if (typeof value.title === "string") old.title = value.title;
         if (typeof value.role === "string") old.role = value.role;
-        // Close dropped the live-only regions; the program adds them again.
-        for (const r of ["dock", "layer"]) if (old.doc.get(r)) old.doc.applyOp(["del", r]);
         broadcast({ t: "o", sf: surfaceWire(old) });
         updatePassthrough();
         return;
       }
-      const mode = value.mode === "screen" ? "screen" : "inline";
-      // A new surface replaces the live one of its mode; a new inline one also drops a screen.
-      for (const s of [...surfaces.values()]) {
-        if (!s.open) continue;
-        if (s.mode === mode || (mode === "inline" && s.mode === "screen")) closeSurface(s, false);
+      if (value.mode != null && value.mode !== "inline" && value.mode !== "screen") {
+        return sendEvent({ ev: "error", sf: id, msg: `unknown surface mode ${JSON.stringify(value.mode)}` });
       }
+      const mode = value.mode === "screen" ? "screen" : "inline";
+      replaceLive(mode, id);
       const s: Surface = { id, mode, title: value.title as string | undefined, role: value.role as string | undefined, open: true, doc: new TspDoc(id), seq: 0 };
       surfaces.set(id, s);
       surfacesSeen = true;
@@ -446,7 +446,23 @@ function closeSurface(s: Surface, keep: boolean) {
   if (!keep || s.mode === "screen") surfaces.delete(s.id);
   else for (const r of ["dock", "layer"]) if (s.doc.get(r)) s.doc.applyOp(["del", r]);
   broadcast({ t: "x", id: s.id, keep: keep && s.mode !== "screen" });
+  // Kept surfaces wait for an adopt; only the newest few are worth their memory.
+  const kept = [...surfaces.values()].filter((x) => !x.open);
+  for (const x of kept.slice(0, Math.max(0, kept.length - KEPT_MAX))) {
+    surfaces.delete(x.id);
+    broadcast({ t: "x", id: x.id, keep: false });
+  }
 }
+
+/** A surface of `mode` takes the screen: the live one of that mode closes (an inline one
+ *  kept, as TSP says), and a new inline one also drops a live screen surface. */
+function replaceLive(mode: string, id: string) {
+  for (const s of [...surfaces.values()]) {
+    if (!s.open || s.id === id) continue;
+    if (s.mode === mode || (mode === "inline" && s.mode === "screen")) closeSurface(s, s.mode !== "screen");
+  }
+}
+const KEPT_MAX = 2;
 
 function onBlob(params: Record<string, string>, body: string) {
   const bytes = Buffer.from(body, "base64");

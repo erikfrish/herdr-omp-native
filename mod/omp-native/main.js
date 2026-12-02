@@ -183,6 +183,8 @@ export default class OmpNative extends View {
         cx.spawn(async (cx) => this.adoptHost(cx));
       }
       if (++this.sweepTick % 10 === 0) this.sweep();
+      // Zooming toggles: at most every 2 s, so a zoom Herdr hasn't applied yet isn't undone.
+      if (this.sweepTick % 4 === 0) this.keepZoomed();
       this.checkSeen(cx);
       // Running clocks inside entries; a theme switch redraws every entry once.
       const themeKey = JSON.stringify([theme().background, theme().foreground, theme().accent]);
@@ -576,11 +578,22 @@ export default class OmpNative extends View {
       const local = (id) => String(id).split("/").pop();
       await hc(["label", this.hostTerminal, `herdr.space=${local(space.id)}`, `herdr.tab=${local(mine.tab)}`]);
       for (let i = 0; i < 20 && !panes().some((p) => p.terminal === this.hostTerminal); i++) await cx.sleep(150);
-      run("pane.zoom", { pane: this.pane });
+      this.keepZoomed();
     } catch (e) {
       console.warn("omp-native: could not add the host to the tab", String(e));
     }
     this.adopting = false;
+  }
+
+  /** In a tab of just this view and its host, the view is zoomed so the host never shows
+   *  (adoption can land before Herdr has laid the new pane out, and zooming is a toggle). */
+  keepZoomed() {
+    if (checking() || !this.pane || !this.hostTerminal) return;
+    const all = panes();
+    const mine = all.find((p) => p.pane === this.pane);
+    if (!mine || mine.zoomed) return;
+    const tab = all.filter((p) => p.tab === mine.tab);
+    if (tab.length === 2 && tab.some((p) => p.terminal === this.hostTerminal)) run("pane.zoom", { pane: this.pane });
   }
 
   /** The focus is on the host's terminal pane: put it back on this view's pane. */
