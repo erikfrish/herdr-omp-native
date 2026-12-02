@@ -153,6 +153,7 @@ export default class OmpNative extends View {
     this.fh = cx.focus_handle();
     this.mainScroll = ScrollHandle.new();
     this.pickerScroll = ScrollHandle.new();
+    this.editorScroll = ScrollHandle.new();
     const nerd = fonts().find((f) => /^Symbols Nerd Font/.test(f)) ?? fonts().find((f) => /Nerd Font Mono$/.test(f)) ?? fonts().find((f) => /Nerd Font/.test(f));
     this.nerd = nerd ?? null;
     if (checking()) return;
@@ -938,6 +939,7 @@ export default class OmpNative extends View {
       drag: (id, at, len) => { view.edDrag = id ? { id, at, len } : null; },
       dragging: (id, len) => (view.edDrag && view.edDrag.id === id && view.edDrag.len === len ? view.edDrag : null),
       picker: (n, R) => drawPicker(n, R, this.sheetEnv(R)),
+      editorScroll: view.editorScroll,
       prefs: (n, R) => drawPrefs(n, R, this.sheetEnv(R)),
     };
   }

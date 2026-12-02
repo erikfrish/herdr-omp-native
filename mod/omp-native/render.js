@@ -24,6 +24,21 @@ const GAP = { none: 0, xs: 2, sm: 6, md: 10, lg: 16 };
 /** Drags on swipe-deck cards in progress: card id → { x, y, dx, dy } (renderers are rebuilt
  *  every frame, the drag outlives them). */
 const SWIPES = new Map();
+/** Each editor's caret line and line count when last drawn (the caret is scrolled to on a change). */
+const EDITOR_SCROLL = new Map();
+/** A word longer than this is drawn in pieces, so a long URL or path wraps in the composer. */
+const WORD_MAX = 24;
+function wordChunks(w) {
+  if (w.length <= WORD_MAX) return [w];
+  const out = [];
+  for (let i = 0; i < w.length; ) {
+    let j = Math.min(w.length, i + WORD_MAX);
+    if (j < w.length && /[\udc00-\udfff]/.test(w[j])) j--;
+    out.push(w.slice(i, j));
+    i = j;
+  }
+  return out;
+}
 const SPIN = {
   dots: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
   braille: ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"],
@@ -830,7 +845,7 @@ export class Renderer {
       const seg = text.slice(from, to);
       for (const part of seg.split(/(\n)/)) {
         if (part === "\n") pieces.push({ nl: true });
-        else for (const w of part.match(/\S+\s*|\s+/g) ?? []) pieces.push({ w, sel, at: from });
+        else for (const w of part.match(/\S+\s*|\s+/g) ?? []) for (const c of wordChunks(w)) pieces.push({ w: c, sel, at: from });
       }
     };
     push(0, selA, false);
@@ -876,6 +891,7 @@ export class Renderer {
       if (cur?.from === from && cur?.to === end) return;
       this.e.select(n.id, from, end, text.length, cx);
     };
+    let caretLine = -1;
     for (const pc of pieces) {
       if (pc.nl) {
         spans[spans.length - 1].to = offset;
@@ -886,6 +902,7 @@ export class Renderer {
       }
       if (pc.caret) {
         lines[lines.length - 1].push(caret());
+        caretLine = lines.length - 1;
         continue;
       }
       const at = offset;
@@ -914,26 +931,32 @@ export class Renderer {
     spans[spans.length - 1].to = offset;
     if (p.ghost && lines.length && !empty) lines[lines.length - 1].push(div().flex_none().text_color(t.dim).child(p.ghost));
     const hint = p.placeholder ?? "";
-    const body = empty
-      ? h_flex().items_center().min_h(21).min_w(0).when(live, (el) => el.child(caret()))
+    const maxLines = p.maxLines ?? (single ? 1 : 12);
+    const rows = lines.map((ws, i) => {
+      const row = h_flex().flex_wrap().items_center().min_h(20).min_w(0).children(ws);
+      if (!editable) return row;
+      // Past a line's last word (or on an empty line): its end. Words stop these events.
+      const end = spans[i].to;
+      return row.id(`ln${i}`).on_mouse_down("left", (e, cx) => press(e, cx, end, null)).on_mouse_move((e, cx) => dragTo(e, cx, end));
+    });
+    // A draft taller than the box scrolls; the focused editor keeps the caret's line in view
+    // (the view makes the one scroll handle: GPUI makes none during a render).
+    const handle = focused ? this.e.editorScroll : null;
+    const seen = EDITOR_SCROLL.get(n.id) ?? { line: -1, count: 0 };
+    if (handle && caretLine >= 0 && (caretLine !== seen.line || lines.length !== seen.count)) handle.scroll_to_item(caretLine);
+    EDITOR_SCROLL.set(n.id, { line: caretLine, count: lines.length });
+    const box = empty
+      ? div().flex_1().min_w(0).child(h_flex().items_center().min_h(21).min_w(0).when(live, (el) => el.child(caret()))
         .when(!!p.ghost, (el) => el.child(div().flex_shrink(1).min_w(0).truncate().text_color(t.dim).child(p.ghost)))
-        .when(!p.ghost, (el) => el.child(this.text(hint, { size, nowrap: true }).text_color(t.dim)))
-      : v_flex().min_w(0)
-        .children(lines.map((ws, i) => {
-          const row = h_flex().flex_wrap().items_center().min_h(20).min_w(0).children(ws);
-          if (!editable) return row;
-          // Past a line's last word (or on an empty line): its end. Words stop these events.
-          const end = spans[i].to;
-          return row.id(`ln${i}`).on_mouse_down("left", (e, cx) => press(e, cx, end, null)).on_mouse_move((e, cx) => dragTo(e, cx, end));
-        }))
+        .when(!p.ghost, (el) => el.child(this.text(hint, { size, nowrap: true }).text_color(t.dim))))
+      : v_flex().id(`eds-${n.id}`).flex_1().min_w(0).max_h(maxLines * 21).overflow_y_scroll().when(!!handle, (el) => el.track_scroll(handle)).children(rows)
         // Below the last line: the end of the text.
         .when(editable, (el) => el.on_mouse_move((e, cx) => dragTo(e, cx, text.length)));
-    const maxLines = p.maxLines ?? (single ? 1 : 12);
     return h_flex().id(`ed-${n.id}`).flex_1().min_w(0).gap(6).items_start().text_size(size).cursor_text()
       .when(mono, (el) => el.font_family(this.e.mono))
       .when(p.prompt != null, (el) => el.child(this.text(p.prompt, { size, nowrap: true }).text_color(t.muted)))
       .when(!!p.mode, (el) => el.child(div().flex_none().px(5).rounded(4).bg(t.hover).text_size(11).text_color(t.muted).child(p.mode)))
-      .child(div().flex_1().min_w(0).max_h(maxLines * 21).overflow_y_scroll().child(body))
+      .child(box)
       .when(!!p.readonly, (el) => el.opacity(0.7))
       .on_mouse_down("left", (_e, cx) => {
         this.e.focusView();
