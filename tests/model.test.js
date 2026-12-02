@@ -152,3 +152,35 @@ describe("keyBytes with the kitty protocol (flag 1)", () => {
     expect(kk("t", { control: true, shift: true })).toBeNull();
   });
 });
+
+import { highlightLine } from "../mod/omp-native/highlight.js";
+import { withPalette } from "../mod/omp-native/palette.js";
+
+describe("highlightLine", () => {
+  const kinds = (line, lang) => highlightLine(line, lang).filter((t) => t.k).map((t) => `${t.k}:${t.t}`);
+  test("keywords, strings, numbers, calls and comments", () => {
+    expect(kinds('const x = foo("a", 42); // note', "ts")).toEqual(["kw:const", "fn:foo", 'str:"a"', "num:42", "com:// note"]);
+    expect(kinds("def run(): # go", "py")).toEqual(["kw:def", "fn:run", "com:# go"]);
+  });
+  test("block comments carry across lines", () => {
+    const st = {};
+    expect(highlightLine("a /* b", "c", null, st).at(-1)).toEqual({ t: "/* b", k: "com" });
+    expect(highlightLine("c */ d", "c", null, st)[0]).toEqual({ t: "c */", k: "com" });
+  });
+});
+
+describe("withPalette", () => {
+  test("a monochrome theme (vantablack) gets readable accent and status colours", () => {
+    const grey = { background: "#000000", foreground: "#ffffff", accent: "#8d8d8d", muted: "#ffffff", ansi1: "#a4a4a4", ansi2: "#b6b6b6", ansi3: "#cecece", ansi4: "#8d8d8d" };
+    const t = withPalette(grey);
+    expect(t.accent).not.toBe("#8d8d8d");
+    expect(t.muted).not.toBe("#ffffff");
+    expect(t.ansi1).not.toBe("#a4a4a4");
+    expect(new Set([t.success, t.error, t.warning, t.accent]).size).toBe(4);
+  });
+  test("a coloured theme keeps its own accent and ANSI colours", () => {
+    const t = withPalette({ background: "#1e1e2e", foreground: "#cdd6f4", accent: "#89b4fa", ansi1: "#f38ba8", ansi2: "#a6e3a1", ansi3: "#f9e2af", ansi4: "#89b4fa" });
+    expect(t.accent).toBe("#89b4fa");
+    expect(t.ansi1).toBe("#f38ba8");
+  });
+});

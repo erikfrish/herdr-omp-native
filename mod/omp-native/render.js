@@ -11,6 +11,10 @@ import { div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, HoverCard } from "gpui-base";
 import { parseAnsi } from "./ansi.js";
 import { plain } from "./doc.js";
+import { highlightLine } from "./highlight.js";
+import { withPalette } from "./palette.js";
+
+export { withPalette };
 
 const COLUMN_W = 800;
 const GAP = { none: 0, xs: 2, sm: 6, md: 10, lg: 16 };
@@ -46,7 +50,7 @@ export class Renderer {
    */
   constructor(env) {
     this.e = env;
-    this.t = env.t;
+    this.t = withPalette(env.t);
   }
 
   // ─── colours and text ────────────────────────────────────────────────────
@@ -55,10 +59,10 @@ export class Renderer {
     const t = this.t;
     switch (tone) {
       case "accent": case "user": return t.accent;
-      case "info": return t.ansi4 ?? t.accent;
-      case "success": return t.ansi2 ?? t.done;
-      case "warning": return t.ansi3 ?? t.blocked;
-      case "error": return t.ansi1 ?? t.blocked;
+      case "info": return t.info;
+      case "success": return t.success;
+      case "warning": return t.warning;
+      case "error": return t.error;
       case "pending": return t.working ?? t.accent;
       case "muted": return t.muted;
       default: return fallback ?? t.foreground;
@@ -415,13 +419,28 @@ export class Renderer {
     const nums = Array.isArray(opts.nums) && opts.nums.length === lines.length ? opts.nums : null;
     const marks = new Map((opts.marks ?? []).map((m) => [m.line, m.tone]));
     const width = String((nums ? nums[nums.length - 1] : start + lines.length - 1) ?? 1).length;
+    const hl = {}; // block-comment state across lines
     return v_flex().min_w(0).font_family(this.e.mono).text_size(12.5).overflow_x_scroll()
       .children(lines.map((line, i) => {
         const no = nums ? nums[i] : start + i;
         const tone = marks.get(no);
         return h_flex().id(`${id}-${i}`).gap(10).min_w(0).when(!!tone, (el) => el.bg(this.tone(tone)).opacity(0.9))
           .when(opts.numbers !== false && opts.numbered, (el) => el.child(div().flex_none().w(width * 8 + 2).text_color(t.dim).child(String(no))))
-          .child(div().flex_none().whitespace_nowrap().text_color(opts.color ?? t.foreground).child(line.replace(/\t/g, "  ") || " "));
+          .child(this.codeLine(line.replace(/\t/g, "  "), opts.lang, opts.path, hl, opts.color));
+      }));
+  }
+
+  /** One line of code, coloured by token kind. */
+  codeLine(line, lang, path, state, color) {
+    const t = this.t;
+    const kind = { kw: t.violet, str: t.success, com: t.dim, num: t.warning, fn: t.accent, type: t.info };
+    if (!line) return div().flex_none().child(" ");
+    return h_flex().flex_none().whitespace_nowrap().text_color(color ?? t.foreground)
+      .children(highlightLine(line, lang, path, state).map((tok, i) => {
+        let el = div().id(`k${i}`).flex_none().child(tok.t.replace(/ /g, "\u00a0"));
+        if (tok.k && kind[tok.k]) el = el.text_color(kind[tok.k]);
+        if (tok.k === "com") el = el.italic();
+        return el;
       }));
   }
 
@@ -440,7 +459,7 @@ export class Renderer {
   k_code(n) {
     const text = String(n.p.text ?? "").replace(/\n$/, "");
     const lines = text.split("\n");
-    const body = this.clamp(n, lines, (ls, off) => this.codeBlock(n.id, ls, { start: (n.p.start ?? 1) + off, nums: n.p.nums?.slice(off, off + ls.length), numbered: !!n.p.numbers || n.p.start != null, marks: n.p.marks }));
+    const body = this.clamp(n, lines, (ls, off) => this.codeBlock(n.id, ls, { start: (n.p.start ?? 1) + off, nums: n.p.nums?.slice(off, off + ls.length), numbered: !!n.p.numbers || n.p.start != null, marks: n.p.marks, lang: n.p.lang, path: n.p.path }));
     return this.act(n, v_flex().min_w(0).rounded(6).bg(this.t.raised ?? this.t.surface).px(12).py(8).gap(4)
       .when(!!n.p.path && !this.inTool(n), (el) => el.child(div().text_size(11.5).font_family(this.e.mono).text_color(this.t.muted).child(n.p.path)))
       .child(body));
@@ -461,9 +480,14 @@ export class Renderer {
       }
     } else lines = String(n.p.text ?? "").replace(/\n$/, "").split("\n");
     const color = (l) => l.startsWith("+") && !l.startsWith("+++") ? this.tone("success") : l.startsWith("-") && !l.startsWith("---") ? this.tone("error") : l.startsWith("@@") ? t.accent : t.foreground;
-    const bg = (l) => l.startsWith("+") && !l.startsWith("+++") ? "#2ea04322" : l.startsWith("-") && !l.startsWith("---") ? "#f8514922" : null;
+    const bg = (l) => l.startsWith("+") && !l.startsWith("+++") ? `${t.success}22` : l.startsWith("-") && !l.startsWith("---") ? `${t.error}22` : null;
+    const hl = {};
     return v_flex().min_w(0).rounded(6).bg(t.raised ?? t.surface).py(6).font_family(this.e.mono).text_size(12.5).overflow_x_scroll()
-      .children(lines.map((l, i) => div().id(`d-${n.id}-${i}`).px(12).whitespace_nowrap().text_color(color(l)).when(!!bg(l), (el) => el.bg(bg(l))).child(l || " ")));
+      .children(lines.map((l, i) => {
+        const code = /^[-+ ]/.test(l) && !/^(\+\+\+|---)/.test(l);
+        return h_flex().id(`d-${n.id}-${i}`).px(12).whitespace_nowrap().text_color(color(l)).when(!!bg(l), (el) => el.bg(bg(l)))
+          .child(code ? h_flex().child(div().flex_none().w(14).child(l[0] === " " ? "\u00a0" : l[0])).child(this.codeLine(l.slice(1), n.p.lang, n.p.path, hl, t.foreground)) : div().child(l || " "));
+      }));
   }
 
   ansiColor(c, fallback) {
@@ -676,9 +700,11 @@ export class Renderer {
       .when(!!p.disabled, (el) => el.opacity(0.5))
       .when(ask, (el) => el.child(div().flex_none().w(14).text_size(12).text_color(selected ? t.accent : t.dim).child(selected ? "●" : "○")))
       .when(!!p.icon, (el) => el.child(this.icon(p.icon, selected ? t.foreground : t.muted)))
-      .child(div().flex_none().max_w("60%").child(this.text(p.label ?? "", { size: 13, nowrap: true }).when(p.tone === "error", (x) => x.text_color(this.tone("error")))))
-      .when(p.detail != null, (el) => el.child(div().flex_1().min_w(0).child(this.text(p.detail, { size: 12.5, nowrap: true }).text_color(t.muted))))
-      .when(p.detail == null, (el) => el.child(div().flex_1()))
+      // A label alone on its row (ask and approval choices) wraps over the whole row;
+      // beside a detail it keeps one line.
+      .when(p.detail == null, (el) => el.child(div().flex_1().min_w(0).child(this.text(p.label ?? "", { size: 13 }).when(p.tone === "error", (x) => x.text_color(this.tone("error"))))))
+      .when(p.detail != null, (el) => el.child(div().flex_none().max_w("60%").child(this.text(p.label ?? "", { size: 13, nowrap: true }).when(p.tone === "error", (x) => x.text_color(this.tone("error")))))
+        .child(div().flex_1().min_w(0).child(this.text(p.detail, { size: 12.5, nowrap: true }).text_color(t.muted))))
       .when(p.value != null, (el) => el.child(div().flex_none().max_w("35%").child(this.text(p.value, { size: 12, nowrap: true }).text_color(t.dim))))
       .when(!!p.hint, (el) => el.child(this.keycaps(p.hint))),
       { click: (cx, e) => { if (!p.disabled) this.e.emit({ ev: e?.click_count >= 2 ? "activate" : "select", id: list.id, item: c.id }); } });
@@ -1085,7 +1111,7 @@ export class Renderer {
     const tools = n.c.find((c) => c.p.role === "omp.user.tools");
     const body = n.c.filter((c) => c !== tools && !c.p.hidden);
     return v_flex().w_full().items_end().gap(4).py(4)
-      .child(this.act(n, v_flex().id(`u-${n.id}`).max_w("78%").px(16).py(10).rounded(16).bg(t.hover ?? t.raised).gap(6).children(body.map((c) => this.node(c)))))
+      .child(this.act(n, v_flex().id(`u-${n.id}`).max_w("78%").px(16).py(10).rounded(16).bg(t.userBubble ?? t.hover ?? t.raised).gap(6).children(body.map((c) => this.node(c)))))
       .when(!!tools, (el) => el.child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim).opacity(0.8).child(this.node(tools))));
   }
 

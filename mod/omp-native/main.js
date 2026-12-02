@@ -12,13 +12,13 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, readTextFile, writeTextFile, settings, checking, nextCommand, fonts } from "herdr";
+import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, readTextFile, writeTextFile, settings, checking, setShared, nextCommand, fonts } from "herdr";
 import net from "net";
 import { Buffer } from "buffer";
 import { TspDoc, plain } from "./doc.js";
 import { keyBytes, pasteBytes } from "./keys.js";
 import { parseAnsi } from "./ansi.js";
-import { Renderer } from "./render.js";
+import { Renderer, withPalette } from "./render.js";
 import { drawPicker, drawPrefs } from "./sheets.js";
 
 const MOD = "omp-native";
@@ -51,6 +51,25 @@ class Lines {
     }
     this.rest = buf.slice(last + 1);
     return Buffer.from(buf.subarray(0, last)).toString("utf8").split("\n").filter((l) => l.length);
+  }
+}
+
+/**
+ * One transcript entry as a retained child view. The session view rebuilds an entry
+ * only when its node changed (its `rev`) or while it shows a running clock, so a
+ * streaming answer redraws one entry rather than the whole transcript.
+ */
+const ENTRIES = new Map(); // key → { view, id }
+class Entry extends View {
+  init(p) {
+    this.key = p?.key;
+  }
+  update(p) {
+    this.key = p?.key ?? this.key;
+  }
+  render(cx) {
+    const e = ENTRIES.get(this.key);
+    return e ? e.view.drawEntry(e.id) : div();
   }
 }
 
@@ -112,8 +131,16 @@ export default class OmpNative extends View {
         cx.notify();
       }
     });
+    this.entries = new Map(); // node id → { entity, rev, ticking }
+    this.entryTick = 0;
     cx.timer.every(500, (cx) => {
       if (this.ticking) cx.notify();
+      // Running clocks inside entries; a theme switch redraws every entry once.
+      const themeKey = JSON.stringify([theme().background, theme().foreground, theme().accent]);
+      const all = themeKey !== this.themeKey;
+      this.themeKey = themeKey;
+      this.entryTick++;
+      for (const [id, e] of this.entries) if (all || e.ticking) e.entity.set_props({ key: `${this.id}:${id}`, rev: e.rev, tick: this.entryTick });
     });
     cx.spawn(async (cx) => this.connect(cx));
   }
@@ -204,6 +231,7 @@ export default class OmpNative extends View {
           }
         }
         if (atEnd) this.follow = true;
+        this.syncEntries(cx);
         cx.notify();
       }
       if (this.phase === "live") this.phase = "lost";
@@ -235,6 +263,7 @@ export default class OmpNative extends View {
   onMessage(m, cx) {
     switch (m.t) {
       case "snap":
+        this.dropEntries();
         this.surfaces.clear();
         for (const s of m.surfaces ?? []) this.addSurface(s);
         this.blobs = new Map(Object.entries(m.blobs ?? {}));
@@ -290,6 +319,45 @@ export default class OmpNative extends View {
         this.exitCode = m.code;
         return;
     }
+  }
+
+  /** Creates, refreshes and drops the retained entry views for the inline transcript. */
+  syncEntries(cx) {
+    const sf = this.active();
+    const main = sf?.doc.region("main");
+    const live = new Set();
+    for (const c of main?.c ?? []) {
+      if (c.k === "toast") continue;
+      live.add(c.id);
+      const key = `${this.id}:${c.id}`;
+      const e = this.entries.get(c.id);
+      if (!e) {
+        ENTRIES.set(key, { view: this, id: c.id });
+        this.entries.set(c.id, { entity: cx.new(Entry, { key, rev: c.rev }), rev: c.rev, ticking: false });
+      } else if (e.rev !== c.rev) {
+        e.rev = c.rev;
+        e.entity.set_props({ key, rev: c.rev });
+      }
+    }
+    for (const [id, e] of this.entries) {
+      if (live.has(id)) continue;
+      e.entity.release();
+      ENTRIES.delete(`${this.id}:${id}`);
+      this.entries.delete(id);
+    }
+  }
+
+  /** Draws one transcript entry (called from its retained view). */
+  drawEntry(id) {
+    const sf = this.active();
+    const n = sf?.doc.get(id);
+    if (!n) return div();
+    const t = withPalette(theme());
+    const env = this.env(sf, t);
+    const el = new Renderer(env).node(n);
+    const e = this.entries.get(id);
+    if (e) e.ticking = env.ticking;
+    return h_flex().w_full().justify_center().px(24).child(v_flex().w_full().max_w(COLUMN).min_w(0).child(el));
   }
 
   /** A terminal program owns omp's pane: show the host's terminal (it carries the program) in a window. */
@@ -437,7 +505,16 @@ export default class OmpNative extends View {
     cx.stop_propagation();
   }
 
+  dropEntries() {
+    for (const [id, e] of this.entries ?? []) {
+      e.entity.release();
+      ENTRIES.delete(`${this.id}:${id}`);
+    }
+    this.entries?.clear();
+  }
+
   restart(cx) {
+    this.dropEntries();
     this.surfaces.clear();
     this.exitCode = null;
     this.grid = "";
@@ -447,7 +524,7 @@ export default class OmpNative extends View {
   // ─── drawing ─────────────────────────────────────────────────────────────
 
   logo(size) {
-    const t = theme();
+    const t = withPalette(theme());
     return svg(LOGO).size(size).flex_none().text_color(t.foreground);
   }
 
@@ -471,7 +548,9 @@ export default class OmpNative extends View {
       blob: (id) => view.blobs.get(id) ?? null,
       logo: (size) => view.logo(size),
       focusView: () => view.fh.focus(),
-      openMenu: (id, items) => { view.menu = { sf: sf.id, id, items, at: view.pointer }; },
+      // Opened from inside a retained entry, whose cx redraws only that entry: a shared
+      // value change redraws the session view too.
+      openMenu: (id, items) => { view.menu = { sf: sf.id, id, items, at: view.pointer }; setShared("omp-native.menu", Date.now()); },
       select: (text) => { view.selection = text || null; },
       picker: (n, R) => drawPicker(n, R, this.sheetEnv(R)),
       prefs: (n, R) => drawPrefs(n, R, this.sheetEnv(R)),
@@ -493,7 +572,7 @@ export default class OmpNative extends View {
   }
 
   render(cx) {
-    const t = theme();
+    const t = withPalette(theme());
     if (this.launcher) return div();
     if (this.bar != null) {
       return h_flex().size_full().px(12).items_center().gap(8).bg(t.chrome ?? t.surface).border_b(1).border_color(t.border).text_size(12).text_color(t.muted)
@@ -534,7 +613,10 @@ export default class OmpNative extends View {
         .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.windowSize += WINDOW; this.follow = false; cx.notify(); })
         .child(`Show ${Math.min(WINDOW, from)} earlier`), "row-earlier"));
     }
-    shown.forEach((c) => rows.push(center(R.node(c), `row-${c.id}`)));
+    for (const c of shown) {
+      const e = this.entries.get(c.id);
+      rows.push(e ? e.entity : center(R.node(c), `row-${c.id}`));
+    }
     rows.push(div().id("row-end").h(screen ? 12 : 20));
     const mainEl = v_flex().id("main").flex_1().min_h(0).w_full().gap(14).pt(screen ? 12 : 28).overflow_y_scroll().track_scroll(this.mainScroll)
       .children(rows);
