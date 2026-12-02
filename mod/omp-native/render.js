@@ -806,15 +806,21 @@ export class Renderer {
       let el = div().id(`w${at}`).flex_none().whitespace_nowrap().child(pc.w.replace(/ /g, "\u00a0"));
       // A click in the focused field places omp's caret there (an `edit` event that only
       // moves it): the nearest character boundary, by where in the word the press landed.
+      // A drag from there selects to the boundary under the pointer, word by word.
       if (focused && !p.readonly) {
         const word = pc.w;
-        el = el.on_mouse_down("left", (e, cx) => {
+        const posIn = (e) => {
           const w = e.bounds?.width || 1;
           const frac = Math.max(0, Math.min(1, (e.local_position?.x ?? 0) / w));
           let to = at + Math.round(frac * word.length);
           if (to > at && to < at + word.length && /[\udc00-\udfff]/.test(text[to])) to--;
+          return to;
+        };
+        el = el.on_mouse_down("left", (e, cx) => {
+          const to = posIn(e);
           this.e.focusView();
           cx.stop_propagation();
+          this.e.drag(null);
           if (e.click_count >= 2) {
             // Double click: the word (without its trailing space).
             const core = word.replace(/\s+$/, "");
@@ -826,7 +832,19 @@ export class Renderer {
             return;
           }
           this.e.select(null, 0, 0, 0, cx);
+          this.e.drag(n.id, to, text.length);
           if (to !== cursor || anchor != null) this.e.emit({ ev: "edit", id: n.id, from: to, to, text: "", cursor: to, len: text.length });
+        });
+        el = el.on_mouse_move((e, cx) => {
+          if (e.pressed_button !== "left") return;
+          const d = this.e.dragging(n.id, text.length);
+          if (!d) return;
+          const to = posIn(e);
+          const from = Math.min(d.at, to);
+          const end = Math.max(d.at, to);
+          const cur = this.e.selection?.(n.id, text.length);
+          if (cur?.from === from && cur?.to === end) return;
+          this.e.select(n.id, from, end, text.length, cx);
         });
       }
       if (d) el = this.styled(el, d.st, size);

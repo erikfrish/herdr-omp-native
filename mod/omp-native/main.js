@@ -527,10 +527,13 @@ export default class OmpNative extends View {
   }
 
   /** omp needs the person, or finished, while they are not looking at this tab: a toast
-   *  that brings them here, and Herdr's attention sound. */
+   *  that brings them here, and Herdr's attention sound. Only while the host's terminal is
+   *  not in this tab: once it is, Herdr treats it as any agent (its own attention sound and
+   *  toast, the Agents list, desktop notifications), and a second toast would repeat it. */
   alert(state) {
     if (checking()) return;
     if (this.looking()) return;
+    if (this.hostTerminal && panes().some((p) => p.terminal === this.hostTerminal)) return;
     const pane = this.pane ? panes().find((p) => p.pane === this.pane) : null;
     const title = (this.title || "omp").replace(/[\u{e000}-\u{f8ff}\u{f0000}-\u{10ffff}]/gu, "").trim() || "omp";
     notify({
@@ -779,6 +782,9 @@ export default class OmpNative extends View {
         cx?.notify();
       },
       selection: (id, len) => (view.edSel && view.edSel.id === id && view.edSel.len === len ? view.edSel : null),
+      // A press in omp's editor that may become a drag selection: where it started.
+      drag: (id, at, len) => { view.edDrag = id ? { id, at, len } : null; },
+      dragging: (id, len) => (view.edDrag && view.edDrag.id === id && view.edDrag.len === len ? view.edDrag : null),
       picker: (n, R) => drawPicker(n, R, this.sheetEnv(R)),
       prefs: (n, R) => drawPrefs(n, R, this.sheetEnv(R)),
     };
