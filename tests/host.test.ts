@@ -1,0 +1,85 @@
+import { afterAll, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { TspDoc } from "../mod/omp-native/doc.js";
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-native-test-"));
+const state = path.join(dir, "state.json");
+const host = Bun.spawn(["bun", path.join(import.meta.dir, "../mod/omp-native/host.ts"), "--state", state, "--blobs", path.join(dir, "blobs"), "--", "bun", path.join(import.meta.dir, "fake-tsp.ts")], {
+  stdout: "ignore",
+  stderr: "inherit",
+});
+afterAll(() => {
+  host.kill();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// Polls for a condition another process produces (the host and the fake program are real
+// subprocesses talking over a pty and a socket): no fake clock reaches them.
+async function until<T>(get: () => T | undefined | null | false, ms = 5000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = get();
+    if (v) return v;
+    if (Date.now() > end) throw new Error("timed out");
+    await Bun.sleep(25);
+  }
+}
+
+test("the host answers the probe, mirrors frames, stores blobs and carries keys and events", async () => {
+  const st = await until(() => fs.existsSync(state) && JSON.parse(fs.readFileSync(state, "utf8")));
+  const docs = new Map<string, TspDoc>();
+  const blobs = new Map<string, string>();
+  let buf = "";
+  const sock = await Bun.connect({
+    hostname: "127.0.0.1",
+    port: st.port,
+    socket: {
+      data(_s, d) {
+        buf += d.toString();
+        let nl: number;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const m = JSON.parse(buf.slice(0, nl));
+          buf = buf.slice(nl + 1);
+          if (m.t === "snap") {
+            for (const s of m.surfaces) docs.set(s.id, TspDoc.fromSnapshot(s.id, s.doc));
+            for (const [id, p] of Object.entries(m.blobs)) blobs.set(id, p as string);
+          }
+          if (m.t === "o") docs.set(m.sf.id, TspDoc.fromSnapshot(m.sf.id, m.sf.doc));
+          if (m.t === "f") docs.get(m.sf)?.applyOps(m.ops);
+          if (m.t === "blob") blobs.set(m.id, m.path);
+        }
+      },
+    },
+  });
+  const texts = () => (docs.get("s1")?.get("main")?.c ?? []).map((n: { p: { text?: string } }) => String(n.p.text ?? ""));
+  sock.write(`${JSON.stringify({ t: "auth", token: st.token })}\n`);
+  // The chunked first frame arrived whole and was acknowledged (the fake echoes the ack).
+  await until(() => texts().some((t) => t.length === 70000));
+  await until(() => texts().includes("ev:ack:1"));
+  // The blob is a file named by its content hash; its program-side id maps to it too.
+  const file = await until(() => blobs.get("deadbeef"));
+  expect(fs.readFileSync(file, "utf8")).toBe("PNGDATA");
+  expect(path.basename(file)).toMatch(/^[0-9a-f]{64}\.png$/);
+  // Keys reach the program's input; events come framed as TSP.
+  sock.write(`${JSON.stringify({ t: "in", data: "z" })}\n`);
+  await until(() => texts().includes('key:"z"'));
+  sock.write(`${JSON.stringify({ t: "ev", ev: { ev: "action", sf: "s1", id: "x", act: "submit" } })}\n`);
+  await until(() => texts().includes("ev:action:submit"));
+  sock.end();
+}, 20000);
+
+test("a client with a wrong token is dropped", async () => {
+  const st = JSON.parse(fs.readFileSync(state, "utf8"));
+  let got = "";
+  let closed = false;
+  const sock = await Bun.connect({
+    hostname: "127.0.0.1",
+    port: st.port,
+    socket: { data(_s, d) { got += d.toString(); }, close() { closed = true; } },
+  });
+  sock.write(`${JSON.stringify({ t: "auth", token: "nope" })}\n`);
+  await until(() => closed);
+  expect(got).toBe("");
+});

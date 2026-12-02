@@ -247,3 +247,17 @@ export function plain(t) {
   if (Array.isArray(t)) return t.map((s) => (typeof s === "string" ? s : s?.t ?? "")).join("");
   return String(t);
 }
+
+/** The rows a picker shows, in order: item ids and group headers. */
+export function pickerRows(p) {
+  const items = new Map((p.items ?? []).map((it) => [it.id, it]));
+  const order = Array.isArray(p.order) ? p.order : (p.items ?? []).map((it) => it.id);
+  const rows = [];
+  for (const o of order) {
+    if (typeof o === "string") {
+      const it = items.get(o);
+      if (it) rows.push({ item: it });
+    } else if (o && typeof o === "object" && o.group != null) rows.push({ group: o });
+  }
+  return rows;
+}

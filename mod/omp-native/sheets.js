@@ -5,25 +5,11 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { plain } from "./doc.js";
+import { plain, pickerRows } from "./doc.js";
 
 const ROW = 32;
 const CARD_ROW = 48;
 const GROUP_ROW = 28;
-
-/** The rows a picker shows, in order: item ids and group headers. */
-export function pickerRows(p) {
-  const items = new Map((p.items ?? []).map((it) => [it.id, it]));
-  const order = Array.isArray(p.order) ? p.order : (p.items ?? []).map((it) => it.id);
-  const rows = [];
-  for (const o of order) {
-    if (typeof o === "string") {
-      const it = items.get(o);
-      if (it) rows.push({ item: it });
-    } else if (o && typeof o === "object" && o.group != null) rows.push({ group: o });
-  }
-  return rows;
-}
 
 function hl(R, label, hits, size, mono) {
   const text = plain(label);
