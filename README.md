@@ -75,7 +75,10 @@ No network access of its own; omp does what omp does.
 `bun test tests`, `bunx tsc --noEmit -p .`, `scripts/install.sh [app home]`.
 `scripts/drive.ts <state.json> type:… key:enter sleep:… dump:<id>` drives a running host
 and prints its document; `scripts/fake-picker.ts` draws an agent hub for layout checks;
-`scripts/xlab` and `scripts/xin` drive a Herdr window on a hidden Xwayland with real input.
+`scripts/measure.ts <state.json> [seconds]` reports a running host's snapshot size and the
+frames that follow; the mod command `omp-native.perf` logs render timings to
+`data/omp-native/perf-<id>.log`. `scripts/xlab` and `scripts/xin` drive a Herdr window on a
+hidden Xwayland with real input.
 
 ## License
 
