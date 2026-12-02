@@ -481,20 +481,38 @@ export default class OmpNative extends View {
   chooserEl(t) {
     const { cwd, recent } = this.chooser;
     const close = () => closeOverlay(props().overlay);
-    const row = (id, title, detail, onClick, primary) => h_flex().id(id).gap(10).px(12).h(40).items_center().rounded(8).cursor_pointer()
-      .when(primary, (el) => el.bg(t.solid ?? t.accent).text_color(t.solid_foreground ?? t.background))
-      .when(!primary, (el) => el.hover((s) => s.bg(t.hover)))
-      .on_click((_e, cx) => { onClick(); close(); })
-      .child(div().flex_1().min_w(0).truncate().text_size(13.5).child(title))
-      .when(!!detail, (el) => el.child(div().flex_none().text_size(11.5).font_family(settings().font_family || "JetBrains Mono").text_color(primary ? (t.solid_foreground ?? t.background) : t.dim).child(detail)));
+    // Choice 0 is a new session, 1… the recent ones; arrows move it, Enter opens it.
+    const at = Math.max(0, Math.min(recent.length, this.choice ?? 0));
+    const open = (i) => {
+      openSession(cwd, i === 0 ? null : recent[i - 1].path);
+      close();
+    };
+    const row = (i, title, detail) => {
+      const on = i === at;
+      return h_flex().id(`ch${i}`).gap(10).px(12).h(40).items_center().rounded(8).cursor_pointer()
+        .when(on, (el) => el.bg(t.solid ?? t.accent).text_color(t.solid_foreground ?? t.background))
+        .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
+        .on_click(() => open(i))
+        .child(div().flex_1().min_w(0).truncate().text_size(13.5).child(title))
+        .when(!!detail, (el) => el.child(div().flex_none().text_size(11.5).font_family(settings().font_family || "JetBrains Mono").text_color(on ? (t.solid_foreground ?? t.background) : t.dim).child(detail)));
+    };
     return v_flex().id("chooser").size_full().p(14).gap(6).bg(t.popover ?? t.surface).text_color(t.foreground)
       .track_focus(this.fh)
-      .on_key_down((e, cx) => { if (e.key === "enter") { openSession(cwd, null); close(); } })
+      .on_key_down((e, cx) => {
+        const k = String(e.key).toLowerCase();
+        if (k === "enter") return open(at);
+        if (k === "escape") return close();
+        if (k === "down" || k === "up") {
+          this.choice = (at + (k === "down" ? 1 : recent.length)) % (recent.length + 1);
+          cx.stop_propagation();
+          cx.notify();
+        }
+      })
       .child(h_flex().gap(8).items_center().pb(4).child(this.logo(16)).child(div().text_size(14).font_semibold().child("omp (native)"))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(cwd)))
-      .child(row("new", "New session", "⏎", () => openSession(cwd, null), true))
-      .child(div().pt(6).text_size(11.5).text_color(t.dim).child("Continue a recent session in this folder"))
-      .children(recent.map((r, i) => row(`r${i}`, r.title, r.at, () => openSession(cwd, r.path), false)));
+      .child(row(0, "New session", at === 0 ? "⏎" : ""))
+      .child(div().pt(6).text_size(11.5).text_color(t.dim).child("Continue a recent session in this folder  ↑↓"))
+      .children(recent.map((r, i) => row(i + 1, r.title, at === i + 1 ? `${r.at}  ⏎` : r.at)));
   }
 
   /** A terminal program owns omp's pane: show the host's terminal (it carries the program) in a window. */
@@ -843,6 +861,13 @@ export default class OmpNative extends View {
       return true;
     }
     if (!m.control && !m.alt && (key === "backspace" || key === "delete")) return replace("");
+    // Ctrl+V (or Ctrl+Shift+V) over a selection: it goes, then the paste goes on as usual
+    // at the caret it leaves (the edit and the paste reach omp in that order).
+    if (m.control && !m.alt && key === "v") {
+      this.emit(sf, { ev: "edit", id: sel.id, from: sel.from, to: sel.to, text: "", cursor: sel.from, len: text.length });
+      this.edSel = null;
+      return false;
+    }
     if (!m.control && !m.alt && !m.platform && typeof e.key_char === "string" && e.key_char.length && key !== "enter" && key !== "tab" && key !== "escape") {
       return replace(e.key_char);
     }
@@ -985,7 +1010,16 @@ export default class OmpNative extends View {
       .on_mouse_down("left", (_e, cx) => { this.fh.focus(); this.claimPane(); if (this.menu) { this.menu = null; cx.notify(); } })
       // Where the pointer is, in this view's px: context menus open there.
       .on_mouse_move((e) => { const z = Number(settings().zoom) || 1; this.pointer = { x: e.local_position.x / z, y: e.local_position.y / z }; })
-      .on_size_change((size, cx) => { this.size = size; this.sendSize(); cx.notify(); });
+      .on_size_change((size, cx) => { this.size = size; this.sendSize(); cx.notify(); })
+      // Files dropped from outside go to omp as their paths, pasted as a terminal does
+      // (omp attaches an image path it is given).
+      .on_drop((e, cx) => {
+        if (this.phase !== "live" || !e.paths?.length) return;
+        const quote = (p) => (/[\s'"\\]/.test(p) ? `'${p.replace(/'/g, "'\\''")}'` : p);
+        this.send({ t: "in", data: pasteBytes(e.paths.map(quote).join(" ")) });
+        this.fh.focus();
+        cx.stop_propagation();
+      });
     for (const [, action, bytes] of TAB_KEYS) {
       root = root.on_action(action, (_e, cx) => { if (this.phase === "live") this.send({ t: "in", data: bytes }); cx.stop_propagation(); });
     }
@@ -1047,7 +1081,11 @@ export default class OmpNative extends View {
           .children(docked.map((c) => div().w_full().max_h(320).child(R.node(c))))
           .children(dockKids.map((c) => R.node(c))))
       : null;
-    let session = v_flex().flex_1().min_w(0).h_full().child(mainEl);
+    // Toasts float at the bottom of the transcript, just above the composer however tall it is.
+    const transcript = v_flex().relative().flex_1().min_h(0).min_w(0).child(mainEl)
+      .when(toasts.length > 0, (el) => el.child(div().id("toasts").absolute().left(0).right(0).bottom(12).flex().justify_center()
+        .child(v_flex().gap(6).items_center().children(toasts.map((c) => R.node(c))))));
+    let session = v_flex().flex_1().min_w(0).h_full().child(transcript);
     if (doc.suspended && !this.ptWindow) session = session.child(this.suspendedEl(t));
     session = session.when(!!dockEl, (r) => r.child(dockEl));
     let el = aside
@@ -1055,10 +1093,6 @@ export default class OmpNative extends View {
         .child(v_flex().id("aside").flex_none().w("44%").min_w(540).max_w(680).h_full().p(10).child(R.node(aside))))
       : root.child(session);
     for (const c of floating) el = el.child(this.floating(R, c, t));
-    if (toasts.length) {
-      el = el.child(div().id("toasts").absolute().left(0).right(0).bottom(dockEl ? 170 : 24).flex().justify_center()
-        .child(v_flex().gap(6).items_center().children(toasts.map((c) => R.node(c)))));
-    }
     if (this.menu && this.menu.sf === sf.id) el = el.child(this.menuEl(sf, t));
     if (this.phase === "exited") el = el.child(this.exitBar(t));
     this.ticking = env.ticking;
