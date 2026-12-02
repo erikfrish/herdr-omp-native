@@ -24,6 +24,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import { TspDoc } from "./doc.js";
 import { contextLabels } from "./ctx.js";
+import { imageSize } from "./images.js";
 import { isSessionFile, sessionDirs, sessionOf } from "./sessions.js";
 import type { Socket } from "bun";
 import { type OutMsg, OutputParser } from "./wire.ts";
@@ -187,9 +188,22 @@ let surfacesSeen = false;
 
 const MIME_EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg" };
 
+/** Blob id → its pixel size, when its format tells (images omp sends without w/h). */
+const blobSizes = new Map<string, { w: number; h: number }>();
 for (const f of fs.readdirSync(blobDir)) {
-  const m = /^([0-9a-f]{64})\.\w+$/.exec(f);
-  if (m) blobs.set(m[1]!, blobRef(path.join(blobDir, f)));
+  const m = /^([0-9a-f]{64})\.(\w+)$/.exec(f);
+  if (!m) continue;
+  const file = path.join(blobDir, f);
+  blobs.set(m[1]!, blobRef(file));
+  try {
+    // The header is near the start; a JPEG's frame can follow tens of KB of metadata.
+    const head = Buffer.alloc(m[2] === "jpg" ? 65536 : 64);
+    const fd = fs.openSync(file, "r");
+    const n = fs.readSync(fd, head, 0, head.length, 0);
+    fs.closeSync(fd);
+    const size = imageSize(head.subarray(0, n));
+    if (size) blobSizes.set(m[1]!, size);
+  } catch {}
 }
 
 function blobRef(abs: string): string {
@@ -501,8 +515,13 @@ function onBlob(params: Record<string, string>, body: string) {
   record("out", { verb: "b", params, bytes: bytes.length });
   blobs.set(id, blobRef(file));
   if (params.id && params.id !== id) blobs.set(params.id, blobRef(file));
-  broadcast({ t: "blob", id, path: blobs.get(id) });
-  if (params.id && params.id !== id) broadcast({ t: "blob", id: params.id, path: blobs.get(id) });
+  const size = imageSize(bytes);
+  if (size) {
+    blobSizes.set(id, size);
+    if (params.id && params.id !== id) blobSizes.set(params.id, size);
+  }
+  broadcast({ t: "blob", id, path: blobs.get(id), size });
+  if (params.id && params.id !== id) broadcast({ t: "blob", id: params.id, path: blobs.get(id), size });
 }
 
 function surfaceWire(s: Surface) {
@@ -536,6 +555,7 @@ function snapshot() {
     t: "snap",
     surfaces: [...surfaces.values()].map(surfaceWire),
     blobs: Object.fromEntries(blobs),
+    sizes: Object.fromEntries(blobSizes),
     title,
     status,
     exited,

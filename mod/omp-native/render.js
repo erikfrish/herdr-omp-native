@@ -622,11 +622,13 @@ export class Renderer {
     if (p.builtin === "omp") return this.e.logo(p.w ? Math.min(64, p.w / 2) : 48);
     const path = p.blob ? this.e.blob(p.blob) : null;
     if (!path) return div().text_size(12).text_color(this.t.dim).child(p.alt ?? "image");
-    // `w`/`h` are the picture's own pixels: fit them in the column, thumbnails smaller.
+    // `w`/`h` are the picture's own pixels (from the node, else read from the blob by the
+    // host): fit them in the column, thumbnails smaller; unknown, a box the image fits into.
     const thumb = String(p.role ?? "").includes("reads");
-    const [mw, mh] = thumb ? [360, 200] : [COLUMN_W, 480];
-    const w = p.w || mw;
-    const h = p.h || mh;
+    const [mw, mh] = thumb ? [360, 200] : [Math.min(COLUMN_W, this.e.width ?? COLUMN_W), 480];
+    const own = !p.w || !p.h ? this.e.blobSize?.(p.blob) : null;
+    const w = p.w || own?.w || mw;
+    const h = p.h || own?.h || mh;
     const k = Math.min(1, mw / w, mh / h);
     const caption = n.c.filter((c) => !c.p.hidden);
     const img = image(path).rounded(6).w(Math.round(w * k)).h(Math.round(h * k));

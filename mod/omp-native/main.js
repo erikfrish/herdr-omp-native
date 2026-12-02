@@ -383,6 +383,7 @@ export default class OmpNative extends View {
         this.surfaces.clear();
         for (const s of m.surfaces ?? []) this.addSurface(s);
         this.blobs = new Map(Object.entries(m.blobs ?? {}));
+        this.blobSizes = new Map(Object.entries(m.sizes ?? {}));
         this.title = m.title ?? this.title;
         this.status = m.status ?? "";
         this.grid = m.grid ?? "";
@@ -413,6 +414,7 @@ export default class OmpNative extends View {
       }
       case "blob":
         this.blobs.set(m.id, m.path);
+        if (m.size) (this.blobSizes ??= new Map()).set(m.id, m.size);
         return;
       case "title":
         this.title = m.title;
@@ -938,6 +940,8 @@ export default class OmpNative extends View {
       mono: settings().font_family || "JetBrains Mono",
       nerd: this.nerd,
       sf,
+      // The column's width in px (the pane's, less the transcript's padding), for pictures.
+      width: view.size ? Math.min(COLUMN, (view.size.width / (Number(settings().zoom) || 1)) - 64) : COLUMN,
       doc: sf.doc,
       now: Date.now(),
       focused: this.fh.is_focused(),
@@ -956,6 +960,7 @@ export default class OmpNative extends View {
       },
       toggle: (id, value, base, cx) => { view.folds.set(id, { value, base }); cx?.notify(); },
       blob: (id) => view.blobs.get(id) ?? null,
+      blobSize: (id) => view.blobSizes?.get(id) ?? null,
       logo: (size) => view.logo(size),
       focusView: () => view.fh.focus(),
       // Opened from inside a retained entry, whose cx redraws only that entry: a shared
