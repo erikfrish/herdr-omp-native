@@ -75,6 +75,7 @@ export default class OmpNative extends View {
     this.exitCode = null;
     this.folds = new Map();
     this.menu = null;
+    this.selection = null;
     this.windowSize = WINDOW;
     this.follow = true;
     this.size = null;
@@ -91,6 +92,7 @@ export default class OmpNative extends View {
       for (;;) {
         const c = await nextCommand();
         if (c === "focus") this.fh.focus();
+        else if (c === "restart" && this.phase !== "live" && this.phase !== "connecting" && this.phase !== "starting") this.restart(cx);
         cx.notify();
       }
     });
@@ -130,7 +132,7 @@ export default class OmpNative extends View {
     const omp = await this.which("omp");
     const args = ["run", "--bg", "--json", "--no-parent", "--rm", "--name", `omp-native-${this.id}`.slice(0, 32), "--cwd", this.cwd, "--label", `omp-native=${this.id}`,
       "--", bun, `${home_()}/mods/${MOD}/host.ts`, "--state", this.statePath, "--blobs", `${dataDir()}/blobs`, "--appHome", home_(),
-      "--", omp, ...(session ? ["--resume", session] : [])];
+      ...(session ? ["--resume", session] : []), "--", omp];
     const r = await hc(args);
     if (r.code !== 0) throw new Error(r.stderr?.trim() || r.stdout?.trim() || "could not start the omp host");
     for (let i = 0; i < 120; i++) {
@@ -155,6 +157,7 @@ export default class OmpNative extends View {
       await sock.write(`${JSON.stringify({ t: "auth", token: st.token })}\n`);
       this.sock = sock;
       this.phase = "live";
+      this.retries = 0;
       this.sentSize = null;
       this.sendSize();
       cx.notify();
@@ -186,6 +189,13 @@ export default class OmpNative extends View {
     }
     this.sock = null;
     cx.notify();
+    // The host went away without omp exiting (killed, a reboot): start another, which
+    // resumes the session, a few times before leaving it to the Reconnect button.
+    if (this.phase === "lost" && (this.retries = (this.retries ?? 0) + 1) <= 3) {
+      await cx.sleep(1000 * this.retries);
+      this.surfaces.clear();
+      return this.connect(cx);
+    }
   }
 
   atEnd() {
@@ -304,7 +314,14 @@ export default class OmpNative extends View {
       return;
     }
     const m = e.modifiers ?? {};
-    if (m.control && !m.alt && String(e.key).toLowerCase() === "v") {
+    const key = String(e.key).toLowerCase();
+    // With text selected in the transcript, ctrl+c (and ctrl+shift+c) copies it, as in a GUI.
+    if (m.control && !m.alt && key === "c" && this.selection) {
+      cx.write_to_clipboard(this.selection);
+      cx.stop_propagation();
+      return;
+    }
+    if (m.control && !m.alt && key === "v") {
       const text = cx.read_from_clipboard();
       // Text pastes as the terminal would; without text omp reads the clipboard itself (images).
       this.send({ t: "in", data: text != null && text !== "" ? pasteBytes(text) : "\x16" });
@@ -352,6 +369,7 @@ export default class OmpNative extends View {
       logo: (size) => view.logo(size),
       focusView: () => view.fh.focus(),
       openMenu: (id, items) => { view.menu = { sf: sf.id, id, items }; },
+      select: (text) => { view.selection = text || null; },
       picker: (n, R) => drawPicker(n, R, this.sheetEnv(R)),
       prefs: (n, R) => drawPrefs(n, R, this.sheetEnv(R)),
     };
@@ -424,7 +442,9 @@ export default class OmpNative extends View {
           .children(docked.map((c) => div().w_full().max_h(320).child(R.node(c))))
           .children(dockKids.map((c) => R.node(c))))
       : null;
-    let el = root.child(mainEl).when(!!dockEl, (r) => r.child(dockEl));
+    let el = root.child(mainEl);
+    if (doc.suspended) el = el.child(this.suspendedEl(t));
+    el = el.when(!!dockEl, (r) => r.child(dockEl));
     for (const c of floating) el = el.child(this.floating(R, c, t));
     if (this.menu && this.menu.sf === sf.id) el = el.child(this.menuEl(sf, t));
     if (this.phase === "exited") el = el.child(this.exitBar(t));
@@ -471,6 +491,16 @@ export default class OmpNative extends View {
               cx.notify();
             });
         })));
+  }
+
+  /** omp handed its pane to a terminal program (an interactive command, $EDITOR): show its output. */
+  suspendedEl(t) {
+    const lines = parseAnsi(this.grid).slice(-14);
+    return h_flex().id("suspended").w_full().justify_center().px(24)
+      .child(v_flex().w_full().max_w(COLUMN).gap(6).p(12).rounded(10).border_1().border_color(t.border).bg(t.surface)
+        .child(div().text_size(12).text_color(t.muted).child("omp is running a terminal program; its output (input goes to it as typed):"))
+        .child(v_flex().font_family(settings().font_family || "JetBrains Mono").text_size(12)
+          .children(lines.map((runs, i) => div().id(`sg${i}`).whitespace_nowrap().child(runs.map((r) => r.text).join("") || " ")))));
   }
 
   exitBar(t) {

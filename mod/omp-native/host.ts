@@ -4,7 +4,7 @@
 // and draws those surfaces natively.
 //
 //   bun host.ts --state <file.json> --blobs <dir> [--appHome <dir>] [--cols N]
-//               [--record <file.jsonl>] -- omp [args...]
+//               [--resume <session.jsonl>] [--record <file.jsonl>] -- omp [args...]
 //
 // pty side (omp):   answers the hello probe before the DA1 reply that follows
 //                   it, answers the other probes omp sends (DA1, OSC 11, DSR,
@@ -32,6 +32,8 @@ const dash = argv.indexOf("--");
 const opts: Record<string, string> = {};
 for (let i = 0; i < (dash < 0 ? argv.length : dash); i += 2) opts[argv[i]!.replace(/^--/, "")] = argv[i + 1]!;
 const command = dash < 0 ? ["omp"] : argv.slice(dash + 1);
+// --resume <session file>: omp continues it (and the host keeps tracking that file).
+if (opts.resume) command.push("--resume", opts.resume);
 const statePath = opts.state;
 const blobDir = opts.blobs ?? path.join(os.tmpdir(), "omp-native-blobs");
 const appHome = opts.appHome ?? "";
@@ -410,7 +412,7 @@ function writeState() {
 writeState();
 console.log(`omp-native host on 127.0.0.1:${server.port}, omp pid ${proc.pid}`);
 
-/** omp's session file: the newest .jsonl under ~/.omp/agent/sessions/*\/ written since we started. */
+/** omp's session file: the newest .jsonl under ~/.omp/agent/sessions/*\/ created since we started, for our cwd. */
 function findSession(): string | null {
   const root = path.join(ompHome, ".omp", "agent", "sessions");
   let best: { f: string; m: number } | null = null;
@@ -427,10 +429,11 @@ function findSession(): string | null {
         if (!n.endsWith(".jsonl")) continue;
         const f = path.join(dir, n);
         const st = fs.statSync(f);
-        if (st.birthtimeMs < started - 2000 && st.mtimeMs < started) continue;
-        if (st.mtimeMs < started) continue;
-        const head = fs.readFileSync(f, "utf8").slice(0, 4000).split("\n")[0] ?? "";
-        if (!head.includes(JSON.stringify(process.cwd()).slice(1, -1))) continue;
+        // Ours: created after omp started (another omp in this folder may be writing its own).
+        if (st.birthtimeMs < started - 2000) continue;
+        // The session header (after a title line) names its cwd.
+        const head = fs.readFileSync(f, "utf8").slice(0, 4000);
+        if (!head.includes(`"cwd":${JSON.stringify(process.cwd())}`)) continue;
         if (!best || st.mtimeMs > best.m) best = { f, m: st.mtimeMs };
       }
     }
@@ -439,6 +442,7 @@ function findSession(): string | null {
 }
 
 const sessionTimer = setInterval(() => {
+  if (opts.resume) return; // resumed: omp appends to that file
   const f = findSession();
   if (f && f !== session) {
     session = f;

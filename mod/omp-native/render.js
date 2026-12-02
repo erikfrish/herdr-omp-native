@@ -370,7 +370,8 @@ export class Renderer {
     const text = String(n.p.text ?? "");
     if (!text) return div();
     return TextView.markdown(`md-${n.id}`, text).selectable(true).text_size(14).w_full()
-      .on_link_click((url, cx) => this.e.open(url));
+      .on_link_click((url, cx) => this.e.open(url))
+      .on_selection_change((sel, cx) => this.e.select(sel?.text ?? null));
   }
 
   k_math(n) {
