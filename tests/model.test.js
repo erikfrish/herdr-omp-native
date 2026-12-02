@@ -184,3 +184,17 @@ describe("withPalette", () => {
     expect(t.ansi1).toBe("#f38ba8");
   });
 });
+
+test("a snapshot carries ages as of now, so a reconnect doesn't wind running clocks back", () => {
+  const doc = new TspDoc("s1");
+  regions(doc);
+  doc.applyOps([["add", "t", "main", null, { id: "t", k: "tool", p: { age: 1000, stats: { age: 500, tools: 3 } } }]]);
+  doc.get("t").seen -= 4000; // its frame arrived 4 s ago
+  const back = TspDoc.fromSnapshot("s1", doc.snapshot()).get("t");
+  expect(back.p.age).toBeGreaterThanOrEqual(5000);
+  expect(back.p.age).toBeLessThan(5500);
+  expect(back.p.stats).toMatchObject({ tools: 3 });
+  expect(back.p.stats.age).toBeGreaterThanOrEqual(4500);
+  // The live document keeps its own props untouched.
+  expect(doc.get("t").p.age).toBe(1000);
+});

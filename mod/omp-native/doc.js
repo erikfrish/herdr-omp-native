@@ -192,9 +192,19 @@ export class TspDoc {
 
   /** The tree as wire nodes (for a client that connects late). */
   snapshot() {
+    // Ages count from the frame that carried them; a snapshot rebuilds nodes as new, so it
+    // carries the age as of now (TSP's Persistence), or running clocks would jump back.
+    const now = Date.now();
+    const aged = (n) => {
+      const p = n.p;
+      const since = now - (n.seen ?? now);
+      const age = typeof p.age === "number" ? { age: p.age + since } : null;
+      const stats = typeof p.stats?.age === "number" ? { stats: { ...p.stats, age: p.stats.age + since } } : null;
+      return age || stats ? { ...p, ...age, ...stats } : p;
+    };
     const wire = (n) => {
       const w = { id: n.id, k: n.k };
-      if (Object.keys(n.p).length) w.p = n.p;
+      if (Object.keys(n.p).length) w.p = aged(n);
       if (n.c.length) w.c = n.c.map(wire);
       return w;
     };
