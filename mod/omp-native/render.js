@@ -268,7 +268,8 @@ export class Renderer {
       el = div().text_size(11).text_color(this.tone("error")).child(`${n.k}#${n.id}: ${e?.message ?? e}`);
     }
     if (n.p.grow) el = el.flex_grow(Number(n.p.grow) || 1);
-    if (n.p.hovercard && typeof n.p.hovercard === "object") el = this.hovercard(n, el);
+    // An agent places its own (on its head, while its task isn't shown below it).
+    if (n.p.hovercard && typeof n.p.hovercard === "object" && n.k !== "agent") el = this.hovercard(n, el);
     if (n.p.mark === "drop") el = el.opacity(0.45);
     if (n.p.mark === "pick") el = el.bg(this.t.selection ?? this.t.selected).rounded(4);
     return el;
@@ -1161,8 +1162,12 @@ export class Renderer {
       .when(p.task != null, (h) => h.child(div().flex_1().min_w(0).child(this.text(p.task, { size: 13, nowrap: true }).text_color(t.muted))))
       .when(p.task == null, (h) => h.child(div().flex_1()))
       .child(div().flex_none().font_family(this.e.mono).text_size(11.5).text_color(t.dim).child(facts.join(" · ")));
+    // The task as a hovercard over the head only while the card is folded: unfolded, the
+    // task is right there, and a card over the whole body covered what was being read.
+    let top = n.c.length ? this.act(n, head, { click: (cx) => this.run(n, "toggle", null, cx) }) : this.act(n, head);
+    if (p.hovercard && typeof p.hovercard === "object" && (collapsed || n.c.length === 0)) top = this.hovercard(n, top);
     return v_flex().gap(3).min_w(0)
-      .child(n.c.length ? this.act(n, head, { click: (cx) => this.run(n, "toggle", null, cx) }) : this.act(n, head))
+      .child(top)
       .when(!!p.tool, (el) => el.child(h_flex().gap(6).pl(24 + (p.depth ?? 0) * 16).text_size(12.5).text_color(t.dim)
         .child(div().child(TOOL_ICON(p.tool.name))).child(div().child(p.tool.name)).when(p.tool.intent != null, (x) => x.child(this.text(p.tool.intent, { size: 12.5, nowrap: true }).text_color(t.dim)))))
       .when(!collapsed && n.c.length > 0, (el) => el.child(v_flex().gap(6).pl(24).children(this.children(n))));

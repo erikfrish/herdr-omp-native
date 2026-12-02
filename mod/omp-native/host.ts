@@ -39,12 +39,25 @@ const sessionsRoot = path.join(process.env.OMP_NATIVE_HOME || os.homedir(), ".om
 if (opts.resume) opts.resume = sessionOf(sessionsRoot, opts.resume);
 if (opts.resume) command.push("--resume", opts.resume);
 const statePath = opts.state;
-const blobDir = opts.blobs ?? path.join(os.tmpdir(), "omp-native-blobs");
+// Beside the state file by default; never a directory other users share.
+const blobDir = opts.blobs ?? (statePath ? path.join(path.dirname(statePath), "blobs") : path.join(os.tmpdir(), `omp-native-blobs-${process.getuid?.() ?? "u"}`));
 const appHome = opts.appHome ?? "";
 const recordPath = opts.record || process.env.OMP_NATIVE_RECORD || "";
 let cols = Number(opts.cols) || 100;
 let rows = 40;
-fs.mkdirSync(blobDir, { recursive: true });
+/** A directory only this user can enter (an existing one is narrowed too). */
+function privateDir(dir: string) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
+}
+/** Writes `file` atomically, readable by this user only: the state file holds the token
+ *  that lets a client type into omp. */
+function writePrivate(file: string, data: string | Uint8Array) {
+  const tmp = `${file}.tmp${process.pid}`;
+  fs.writeFileSync(tmp, data, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+privateDir(blobDir);
 
 /** Kinds the view draws. omp falls back (other kinds or `rows`) for the rest. */
 const KINDS = [
@@ -440,10 +453,7 @@ function onBlob(params: Record<string, string>, body: string) {
   const ext = MIME_EXT[params.mime ?? ""] ?? "bin";
   const file = path.join(blobDir, `${id}.${ext}`);
   try {
-    if (!fs.existsSync(file)) {
-      fs.writeFileSync(`${file}.tmp`, bytes);
-      fs.renameSync(`${file}.tmp`, file);
-    }
+    if (!fs.existsSync(file)) writePrivate(file, bytes);
   } catch (e) {
     console.error("blob write failed", e);
     return;
@@ -638,11 +648,10 @@ let session: string | null = opts.resume || null;
 function writeState() {
   if (!statePath) return;
   const st = { port: server.port, token, pid: process.pid, omp: proc.pid, session, cwd: process.cwd(), started };
-  fs.mkdirSync(path.dirname(statePath), { recursive: true });
-  fs.writeFileSync(`${statePath}.tmp`, JSON.stringify(st));
-  fs.renameSync(`${statePath}.tmp`, statePath);
+  privateDir(path.dirname(statePath));
+  writePrivate(statePath, JSON.stringify(st));
   // Outlives the host: the next host for this pane resumes it.
-  if (session) fs.writeFileSync(`${statePath}.session`, session);
+  if (session) writePrivate(`${statePath}.session`, session);
 }
 writeState();
 console.log(`omp-native host on 127.0.0.1:${server.port}, omp pid ${proc.pid}`);
