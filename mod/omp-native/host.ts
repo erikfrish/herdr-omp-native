@@ -23,6 +23,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import { TspDoc } from "./doc.js";
+import { contextLabels } from "./ctx.js";
 import type { Socket } from "bun";
 import { type OutMsg, OutputParser } from "./wire.ts";
 
@@ -193,6 +194,24 @@ function toPty(s: string) {
 // raw, its keys come back from there, and the view shows that terminal meanwhile.
 let passthrough = false;
 const ownTerminal = process.env.HC_TERMINAL_ID ?? null;
+
+// omp's context fill and model, as shown in its composer, on our terminal's labels:
+// Herdr's Agents list draws them (a context badge) like any omp agent's.
+let labelKey = "";
+let labeling = false;
+function publishLabels(doc: TspDoc) {
+  if (!ownTerminal || labeling) return;
+  const args = Object.entries(contextLabels(doc) as Record<string, string>).map(([k, v]) => `${k}=${v}`);
+  const key = args.join(" ");
+  if (!args.length || key === labelKey) return;
+  labelKey = key;
+  labeling = true;
+  const p = Bun.spawn(["hc", "label", ownTerminal, ...args], { stdout: "ignore", stderr: "ignore" });
+  p.exited.then((code) => {
+    labeling = false;
+    if (code !== 0) labelKey = "";
+  });
+}
 
 function gridOwned(): boolean {
   if (!surfacesSeen || exited !== null) return false;
@@ -386,6 +405,7 @@ function onTsp(verb: string, params: Record<string, string>, body: string) {
       if (!s || !s.open) return sendEvent({ ev: "error", sf: value.sf, s: value.s, msg: "unknown or closed surface" });
       const seq = Number(value.s) || 0;
       const errors = s.doc.applyOps(value.ops);
+      publishLabels(s.doc);
       // (applyOps reports a non-array `ops` as one error)
       for (const e of errors) sendEvent({ ev: "error", sf: s.id, s: value.s, op: e.op, msg: e.msg });
       s.seq = seq;
