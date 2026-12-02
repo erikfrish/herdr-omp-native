@@ -24,6 +24,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import { TspDoc } from "./doc.js";
 import { contextLabels } from "./ctx.js";
+import { isSessionFile, sessionOf } from "./sessions.js";
 import type { Socket } from "bun";
 import { type OutMsg, OutputParser } from "./wire.ts";
 
@@ -34,6 +35,8 @@ const opts: Record<string, string> = {};
 for (let i = 0; i < (dash < 0 ? argv.length : dash); i += 2) opts[argv[i]!.replace(/^--/, "")] = argv[i + 1]!;
 const command = dash < 0 ? ["omp"] : argv.slice(dash + 1);
 // --resume <session file>: omp continues it (and the host keeps tracking that file).
+const sessionsRoot = path.join(process.env.OMP_NATIVE_HOME || os.homedir(), ".omp", "agent", "sessions");
+if (opts.resume) opts.resume = sessionOf(sessionsRoot, opts.resume);
 if (opts.resume) command.push("--resume", opts.resume);
 const statePath = opts.state;
 const blobDir = opts.blobs ?? path.join(os.tmpdir(), "omp-native-blobs");
@@ -646,11 +649,12 @@ console.log(`omp-native host on 127.0.0.1:${server.port}, omp pid ${proc.pid}`);
 console.log("This terminal carries the omp session drawn in the omp-native pane of this tab.");
 console.log("It sits under that pane so Herdr can show omp's status; closing it ends the session.");
 
-/** omp's session file: the .jsonl under ~/.omp/agent/sessions/ that omp holds open (Linux
- *  /proc; it follows /resume and /new inside omp), else the newest one created since we
+/** omp's session file: the .jsonl directly in a cwd folder of ~/.omp/agent/sessions/ that
+ *  omp holds open (Linux /proc; it follows /resume and /new inside omp; its subagents'
+ *  transcripts one folder deeper are not it), else the newest one created since we
  *  started for our cwd. */
 function findSession(): string | null {
-  const root = path.join(ompHome, ".omp", "agent", "sessions");
+  const root = sessionsRoot;
   const pids = [String(proc.pid)];
   try {
     for (const d of fs.readdirSync("/proc")) {
@@ -664,7 +668,7 @@ function findSession(): string | null {
     try {
       for (const fd of fs.readdirSync(`/proc/${pid}/fd`)) {
         const target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
-        if (target.startsWith(`${root}/`) && target.endsWith(".jsonl")) return target;
+        if (isSessionFile(root, target)) return target;
       }
     } catch {}
   }
