@@ -191,6 +191,11 @@ export default class OmpNative extends View {
     this.entryTick = 0;
     cx.timer.every(500, (cx) => {
       if (this.ticking) cx.notify();
+      // Once per finished turn the person looks at (the status passes through working between turns).
+      const finished = /state=(idle|done)/.test(this.status ?? "");
+      const seenKey = finished && this.looking() ? this.status : null;
+      if (seenKey && seenKey !== this.seenKey) cx.spawn(async (cx) => this.markSeen(cx));
+      this.seenKey = seenKey;
       // Running clocks inside entries; a theme switch redraws every entry once.
       const themeKey = JSON.stringify([theme().background, theme().foreground, theme().accent]);
       const all = themeKey !== this.themeKey;
@@ -481,13 +486,39 @@ export default class OmpNative extends View {
     }
   }
 
+  /** The person has this pane's tab on screen in the focused window. */
+  looking() {
+    const pane = this.pane ? panes().find((p) => p.pane === this.pane) : null;
+    return !!appWindow()?.active && !!pane && focused()?.tab === pane.tab;
+  }
+
+  /**
+   * The host's terminal sits zoomed under this pane, so Herdr never shows it and never
+   * counts a finished turn as seen: its "done" dot would stay in the Agents list for good.
+   * Looking at this pane is looking at that terminal, so mark it as Herdr does when a
+   * terminal is shown: label `herdr.seen` with the turn it finished (Herdr reads done as
+   * idle once `herdr.seen` equals `turn`). Undocumented by Herdr; observed on core 0.1.23.
+   */
+  async markSeen(cx) {
+    if (checking() || !this.hostTerminal) return;
+    // The host forwards omp's status to herdr-core and to this view at once: give the
+    // core a moment to count the finished turn before reading it.
+    await cx.sleep(400);
+    try {
+      const r = await hc(["get", this.hostTerminal, "--json"]);
+      const t = JSON.parse(r?.stdout ?? "{}");
+      if (Number.isInteger(t.turn) && String(t.turn) !== t.labels?.["herdr.seen"]) await hc(["label", this.hostTerminal, `herdr.seen=${t.turn}`]);
+    } catch (e) {
+      console.warn("omp-native: could not mark the session seen", String(e));
+    }
+  }
+
   /** omp needs the person, or finished, while they are not looking at this tab: a toast
    *  that brings them here, and Herdr's attention sound. */
   alert(state) {
     if (checking()) return;
+    if (this.looking()) return;
     const pane = this.pane ? panes().find((p) => p.pane === this.pane) : null;
-    const looking = !!appWindow()?.active && !!pane && focused()?.tab === pane.tab;
-    if (looking) return;
     const title = (this.title || "omp").replace(/[\u{e000}-\u{f8ff}\u{f0000}-\u{10ffff}]/gu, "").trim() || "omp";
     notify({
       title: state === "blocked" ? `omp needs you: ${title}` : `omp finished: ${title}`,
