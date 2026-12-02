@@ -623,6 +623,8 @@ function writeState() {
 }
 writeState();
 console.log(`omp-native host on 127.0.0.1:${server.port}, omp pid ${proc.pid}`);
+console.log("This terminal carries the omp session drawn in the omp-native pane of this tab.");
+console.log("It sits under that pane so Herdr can show omp's status; closing it ends the session.");
 
 /** omp's session file: the .jsonl under ~/.omp/agent/sessions/ that omp holds open (Linux
  *  /proc; it follows /resume and /new inside omp), else the newest one created since we

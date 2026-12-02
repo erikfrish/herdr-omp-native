@@ -14,6 +14,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
 import net from "net";
+import { show_fps_monitor, hide_fps_monitor, fps_monitor_visible } from "gpui-fps";
 import { Buffer } from "buffer";
 import { TspDoc, plain } from "./doc.js";
 import { keyBytes, pasteBytes } from "./keys.js";
@@ -183,6 +184,8 @@ export default class OmpNative extends View {
       for (;;) {
         const c = await nextCommand();
         if (c === "focus") this.fh.focus();
+        else if (c === "perf") this.perf = this.perf ? null : { renders: 0, renderMs: 0, entries: 0, entryMs: 0, since: Date.now() };
+        else if (c === "fps") fps_monitor_visible() ? hide_fps_monitor() : show_fps_monitor({ anchor: "top_right" });
         else if (c === "restart" && this.phase !== "live" && this.phase !== "connecting" && this.phase !== "starting") this.restart(cx);
         cx.notify();
       }
@@ -191,17 +194,24 @@ export default class OmpNative extends View {
     this.entryTick = 0;
     cx.timer.every(500, (cx) => {
       if (this.ticking) cx.notify();
-      // Once per finished turn the person looks at (the status passes through working between turns).
-      const finished = /state=(idle|done)/.test(this.status ?? "");
-      const seenKey = finished && this.looking() ? this.status : null;
-      if (seenKey && seenKey !== this.seenKey) cx.spawn(async (cx) => this.markSeen(cx));
-      this.seenKey = seenKey;
+      if (this.adoptLater) {
+        this.adoptLater = false;
+        cx.spawn(async (cx) => this.adoptHost(cx));
+      }
       this.checkSeen(cx);
       // Running clocks inside entries; a theme switch redraws every entry once.
       const themeKey = JSON.stringify([theme().background, theme().foreground, theme().accent]);
       const all = themeKey !== this.themeKey;
       this.themeKey = themeKey;
       this.entryTick++;
+      if (this.perf && Date.now() - this.perf.since > 3000) {
+        const p = this.perf;
+        const sec = (Date.now() - p.since) / 1000;
+        const line = `${new Date().toISOString().slice(11, 19)} renders/s ${(p.renders / sec).toFixed(1)} avg ${(p.renderMs / Math.max(1, p.renders)).toFixed(1)}ms entries/s ${(p.entries / sec).toFixed(1)} avg ${(p.entryMs / Math.max(1, p.entries)).toFixed(1)}ms`;
+        this.perfLog = [...(this.perfLog ?? []).slice(-40), line];
+        writeTextFile(`${dataDir()}/perf-${this.id}.log`, this.perfLog.join("\n"), this.perfText ?? null).then(() => { this.perfText = this.perfLog.join("\n"); }).catch(() => { this.perfText = undefined; });
+        this.perf = { renders: 0, renderMs: 0, entries: 0, entryMs: 0, since: Date.now() };
+      }
       for (const [id, e] of this.entries) if (all || e.ticking) e.entity.set_props({ key: `${this.id}:${id}`, rev: e.rev, tick: this.entryTick });
     });
     cx.spawn(async (cx) => this.connect(cx));
@@ -337,6 +347,8 @@ export default class OmpNative extends View {
         this.status = m.status ?? "";
         this.grid = m.grid ?? "";
         this.setPassthrough(!!m.passthrough, m.terminal);
+        this.hostTerminal = m.terminal ?? null;
+        cx.spawn(async (cx) => this.adoptHost(cx));
         this.kitty = m.kitty ?? 0;
         this.ompTheme = m.ompTheme ?? null;
         if (m.exited != null) {
@@ -422,6 +434,16 @@ export default class OmpNative extends View {
 
   /** Draws one transcript entry (called from its retained view). */
   drawEntry(id) {
+    const t0 = this.perf ? Date.now() : 0;
+    const el = this.drawEntry_(id);
+    if (this.perf) {
+      this.perf.entries++;
+      this.perf.entryMs += Date.now() - t0;
+    }
+    return el;
+  }
+
+  drawEntry_(id) {
     const sf = this.active();
     const n = sf?.doc.get(id);
     if (!n) return div();
@@ -485,7 +507,41 @@ export default class OmpNative extends View {
     if (pane && pane.pane !== this.pane) {
       this.pane = pane.pane;
       this.nameTab();
+      this.adoptLater = true;
     }
+  }
+
+  /**
+   * Herdr lists an agent, and lights its tab, only for terminals in a tab. The host's
+   * terminal carries omp's status (OSC 7501), so it joins this pane's tab as a second
+   * pane, and this pane is zoomed over it: the session shows, the Agents list and the
+   * tab show omp working, blocked or done.
+   */
+  async adoptHost(cx) {
+    if (checking() || !this.pane || this.adopting) return;
+    // A host started before it reported its terminal is found by its name.
+    if (!this.hostTerminal && this.id) {
+      const r = await hc(["ls", "--json"]).catch(() => null);
+      try {
+        this.hostTerminal = JSON.parse(r?.stdout ?? "{}").terminals?.find((x) => x.name === `omp-native-${this.id}`)?.address ?? null;
+      } catch {}
+    }
+    if (!this.hostTerminal) return;
+    const mine = panes().find((p) => p.pane === this.pane);
+    if (!mine) return;
+    if (panes().some((p) => p.terminal === this.hostTerminal)) return;
+    const space = spaces().find((s) => (s.tabs ?? []).some((t) => t.id === mine.tab));
+    if (!space || space.machine) return; // the host runs here; a remote space's tab can't adopt it
+    this.adopting = true;
+    try {
+      const local = (id) => String(id).split("/").pop();
+      await hc(["label", this.hostTerminal, `herdr.space=${local(space.id)}`, `herdr.tab=${local(mine.tab)}`]);
+      for (let i = 0; i < 20 && !panes().some((p) => p.terminal === this.hostTerminal); i++) await cx.sleep(150);
+      run("pane.zoom", { pane: this.pane });
+    } catch (e) {
+      console.warn("omp-native: could not add the host to the tab", String(e));
+    }
+    this.adopting = false;
   }
 
   /** The person has this pane's tab on screen in the focused window. */
@@ -805,6 +861,15 @@ export default class OmpNative extends View {
   }
 
   render(cx) {
+    if (!this.perf) return this.render_(cx);
+    const t0 = Date.now();
+    const el = this.render_(cx);
+    this.perf.renders++;
+    this.perf.renderMs += Date.now() - t0;
+    return el;
+  }
+
+  render_(cx) {
     this.checkSeen(cx);
     const t = withPalette(theme(), this.ompTheme);
     if (this.launcher) return div();
