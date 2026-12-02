@@ -790,10 +790,46 @@ export class Renderer {
     const decor = (p.decor ?? []).map((d) => ({ ...d, st: this.spanStyle(d.s) }));
     let offset = 0;
     const lines = [[]];
+    // Offsets where each logical line starts and ends (its newline), for presses and drags
+    // that land past a line's last word.
+    const spans = [{ from: 0, to: 0 }];
+    const editable = focused && !p.readonly;
+    // A press at `to`: double click selects the word in [word.from, word.to), shift extends,
+    // else the caret goes there and a drag may start.
+    const press = (e, cx, to, word) => {
+      this.e.focusView();
+      cx.stop_propagation();
+      this.e.drag(null);
+      if (e.click_count >= 2 && word) {
+        if (word.to > word.from) this.e.select(n.id, word.from, word.to, text.length, cx);
+        return;
+      }
+      if (e.modifiers?.shift) {
+        this.e.select(n.id, Math.min(cursor, to), Math.max(cursor, to), text.length, cx);
+        return;
+      }
+      this.e.select(null, 0, 0, 0, cx);
+      this.e.drag(n.id, to, text.length);
+      if (to !== cursor || anchor != null) this.e.emit({ ev: "edit", id: n.id, from: to, to, text: "", cursor: to, len: text.length });
+    };
+    // The held button moved over `to`: select from where the press was.
+    const dragTo = (e, cx, to) => {
+      if (e.pressed_button !== "left") return;
+      const d = this.e.dragging(n.id, text.length);
+      if (!d) return;
+      cx.stop_propagation();
+      const from = Math.min(d.at, to);
+      const end = Math.max(d.at, to);
+      const cur = this.e.selection?.(n.id, text.length);
+      if (cur?.from === from && cur?.to === end) return;
+      this.e.select(n.id, from, end, text.length, cx);
+    };
     for (const pc of pieces) {
       if (pc.nl) {
+        spans[spans.length - 1].to = offset;
         lines.push([]);
         offset += 1;
+        spans.push({ from: offset, to: offset });
         continue;
       }
       if (pc.caret) {
@@ -807,7 +843,7 @@ export class Renderer {
       // A click in the focused field places omp's caret there (an `edit` event that only
       // moves it): the nearest character boundary, by where in the word the press landed.
       // A drag from there selects to the boundary under the pointer, word by word.
-      if (focused && !p.readonly) {
+      if (editable) {
         const word = pc.w;
         const posIn = (e) => {
           const w = e.bounds?.width || 1;
@@ -816,48 +852,30 @@ export class Renderer {
           if (to > at && to < at + word.length && /[\udc00-\udfff]/.test(text[to])) to--;
           return to;
         };
-        el = el.on_mouse_down("left", (e, cx) => {
-          const to = posIn(e);
-          this.e.focusView();
-          cx.stop_propagation();
-          this.e.drag(null);
-          if (e.click_count >= 2) {
-            // Double click: the word (without its trailing space).
-            const core = word.replace(/\s+$/, "");
-            if (core) this.e.select(n.id, at, at + core.length, text.length, cx);
-            return;
-          }
-          if (e.modifiers?.shift) {
-            this.e.select(n.id, Math.min(cursor, to), Math.max(cursor, to), text.length, cx);
-            return;
-          }
-          this.e.select(null, 0, 0, 0, cx);
-          this.e.drag(n.id, to, text.length);
-          if (to !== cursor || anchor != null) this.e.emit({ ev: "edit", id: n.id, from: to, to, text: "", cursor: to, len: text.length });
-        });
-        el = el.on_mouse_move((e, cx) => {
-          if (e.pressed_button !== "left") return;
-          const d = this.e.dragging(n.id, text.length);
-          if (!d) return;
-          const to = posIn(e);
-          const from = Math.min(d.at, to);
-          const end = Math.max(d.at, to);
-          const cur = this.e.selection?.(n.id, text.length);
-          if (cur?.from === from && cur?.to === end) return;
-          this.e.select(n.id, from, end, text.length, cx);
-        });
+        el = el.on_mouse_down("left", (e, cx) => press(e, cx, posIn(e), { from: at, to: at + word.replace(/\s+$/, "").length }))
+          .on_mouse_move((e, cx) => dragTo(e, cx, posIn(e)));
       }
       if (d) el = this.styled(el, d.st, size);
       if (pc.sel) el = el.bg(t.selection ?? t.selected);
       lines[lines.length - 1].push(el);
     }
+    spans[spans.length - 1].to = offset;
     if (p.ghost && lines.length && !empty) lines[lines.length - 1].push(div().flex_none().text_color(t.dim).child(p.ghost));
     const hint = p.placeholder ?? "";
     const body = empty
       ? h_flex().items_center().min_h(21).min_w(0).when(live, (el) => el.child(caret()))
         .when(!!p.ghost, (el) => el.child(div().flex_shrink(1).min_w(0).truncate().text_color(t.dim).child(p.ghost)))
         .when(!p.ghost, (el) => el.child(this.text(hint, { size, nowrap: true }).text_color(t.dim)))
-      : v_flex().min_w(0).children(lines.map((ws) => h_flex().flex_wrap().items_center().min_h(20).min_w(0).children(ws)));
+      : v_flex().min_w(0)
+        .children(lines.map((ws, i) => {
+          const row = h_flex().flex_wrap().items_center().min_h(20).min_w(0).children(ws);
+          if (!editable) return row;
+          // Past a line's last word (or on an empty line): its end. Words stop these events.
+          const end = spans[i].to;
+          return row.id(`ln${i}`).on_mouse_down("left", (e, cx) => press(e, cx, end, null)).on_mouse_move((e, cx) => dragTo(e, cx, end));
+        }))
+        // Below the last line: the end of the text.
+        .when(editable, (el) => el.on_mouse_move((e, cx) => dragTo(e, cx, text.length)));
     const maxLines = p.maxLines ?? (single ? 1 : 12);
     return h_flex().id(`ed-${n.id}`).flex_1().min_w(0).gap(6).items_start().text_size(size).cursor_text()
       .when(mono, (el) => el.font_family(this.e.mono))
