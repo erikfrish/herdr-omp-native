@@ -201,7 +201,7 @@ let labelKey = "";
 let labeling = false;
 function publishLabels(doc: TspDoc) {
   if (!ownTerminal || labeling) return;
-  const args = Object.entries(contextLabels(doc) as Record<string, string>).map(([k, v]) => `${k}=${v}`);
+  const args = Object.entries(contextLabels(doc)).map(([k, v]) => `${k}=${v}`);
   const key = args.join(" ");
   if (!args.length || key === labelKey) return;
   labelKey = key;
