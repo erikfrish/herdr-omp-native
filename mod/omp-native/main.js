@@ -196,6 +196,7 @@ export default class OmpNative extends View {
       const seenKey = finished && this.looking() ? this.status : null;
       if (seenKey && seenKey !== this.seenKey) cx.spawn(async (cx) => this.markSeen(cx));
       this.seenKey = seenKey;
+      this.checkSeen(cx);
       // Running clocks inside entries; a theme switch redraws every entry once.
       const themeKey = JSON.stringify([theme().background, theme().foreground, theme().accent]);
       const all = themeKey !== this.themeKey;
@@ -368,6 +369,7 @@ export default class OmpNative extends View {
       case "status": {
         const before = /state=(\w+)/.exec(this.status ?? "")?.[1];
         this.status = m.status;
+        this.statusAt = Date.now();
         const state = /state=(\w+)/.exec(m.status ?? "")?.[1];
         if (state !== before && (state === "blocked" || state === "done")) this.alert(state);
         return;
@@ -492,6 +494,16 @@ export default class OmpNative extends View {
     return !!appWindow()?.active && !!pane && focused()?.tab === pane.tab;
   }
 
+  /** Marks a finished turn seen once the person has the pane on screen: runs on every
+   *  render (a tab switch draws the view at once) and on the half-second tick. */
+  checkSeen(cx) {
+    // Once per finished turn looked at (the status passes through working between turns).
+    const finished = /state=(idle|done)/.test(this.status ?? "");
+    const seenKey = finished && this.looking() ? this.status : null;
+    if (seenKey && seenKey !== this.seenKey) cx.spawn(async (cx) => this.markSeen(cx));
+    this.seenKey = seenKey;
+  }
+
   /**
    * The host's terminal sits zoomed under this pane, so Herdr never shows it and never
    * counts a finished turn as seen: its "done" dot would stay in the Agents list for good.
@@ -501,9 +513,10 @@ export default class OmpNative extends View {
    */
   async markSeen(cx) {
     if (checking() || !this.hostTerminal) return;
-    // The host forwards omp's status to herdr-core and to this view at once: give the
-    // core a moment to count the finished turn before reading it.
-    await cx.sleep(400);
+    // The host forwards omp's status to herdr-core and to this view at once: right after
+    // a change, give the core a moment to count the finished turn before reading it.
+    const fresh = Date.now() - (this.statusAt ?? 0);
+    if (fresh < 400) await cx.sleep(400 - fresh);
     try {
       const r = await hc(["get", this.hostTerminal, "--json"]);
       const t = JSON.parse(r?.stdout ?? "{}");
@@ -786,6 +799,7 @@ export default class OmpNative extends View {
   }
 
   render(cx) {
+    this.checkSeen(cx);
     const t = withPalette(theme(), this.ompTheme);
     if (this.launcher) return div();
     if (this.chooser) return this.chooserEl(t);
