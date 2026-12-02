@@ -167,7 +167,9 @@ export class Renderer {
   /** Wires a node's `actions` (click, dblclick, menu/hold) and tooltip onto `el`. */
   act(n, el, extra = {}) {
     const a = n.p.actions;
-    if (n.p.title && typeof n.p.title === "string" && n.k !== "tool" && n.k !== "picker") el = el.tooltip(n.p.title);
+    // A hovercard (a node tree shown on hover) reads as its text in a tooltip.
+    const tip = n.p.title && typeof n.p.title === "string" ? n.p.title : n.p.hovercard ? cardText(n.p.hovercard) : "";
+    if (tip && n.k !== "tool" && n.k !== "picker") el = el.tooltip(tip);
     if (!a && !extra.click) return el;
     const click = extra.click ?? (a?.click ? (cx, e) => this.run(n, a.click, e, cx) : null);
     const dbl = a?.dblclick ? (cx, e) => this.run(n, a.dblclick, e, cx) : null;
@@ -1094,6 +1096,21 @@ export class Renderer {
     return v_flex().w_full().gap(10).px(16).py(14).rounded(12).border_1().border_color(t.accent).bg(t.surface ?? t.background)
       .children(this.children(n));
   }
+}
+
+/** The text of a hovercard tree, line by line. */
+function cardText(w) {
+  const lines = [];
+  const walk = (x) => {
+    if (!x || typeof x !== "object") return;
+    const p = x.p ?? {};
+    const own = p.text != null ? String(p.text) : p.spans ? plain(p.spans) : p.head != null ? plain(p.head) : p.label != null ? plain(p.label) : "";
+    if (own) lines.push(own);
+    if (Array.isArray(p.items)) for (const it of p.items) if (it?.k != null) lines.push(`${plain(it.k)}: ${plain(it.v)}`);
+    for (const c of x.c ?? []) walk(c);
+  };
+  walk(w);
+  return lines.join("\n").slice(0, 600);
 }
 
 export function dur(ms) {

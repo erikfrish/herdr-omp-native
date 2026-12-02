@@ -1,0 +1,11 @@
+#!/bin/bash
+# Real X input into the hidden lab window: xin click X Y | xin key KEYS... | xin type TEXT | xin shot FILE
+export DISPLAY=:47
+W=$(xdotool search --name . | head -1)
+case "$1" in
+  click) xdotool mousemove --window "$W" "$2" "$3" click "${4:-1}" ;;
+  dbl) xdotool mousemove --window "$W" "$2" "$3" click --repeat 2 --delay 80 1 ;;
+  key) shift; xdotool key --delay 60 "$@" 2>/dev/null ;;
+  type) xdotool type --delay 30 "$2" 2>/dev/null ;;
+  shot) ~/herdr-lab/xlab herdr-app shot "$2" >/dev/null ;;
+esac

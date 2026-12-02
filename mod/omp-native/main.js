@@ -449,7 +449,10 @@ export default class OmpNative extends View {
     const main = doc.region("main");
     const dock = doc.region("dock");
     const layer = doc.region("layer");
-    const items = (main?.c ?? []).filter((c) => !c.p.hidden);
+    // Toasts float above the dock rather than flow with the transcript; a `ttl` ends them.
+    const toasts = (main?.c ?? []).filter((c) => c.k === "toast" && !c.p.hidden && !(c.p.ttl && env.now - c.seen > c.p.ttl));
+    if (toasts.some((c) => c.p.ttl)) env.ticking = true;
+    const items = (main?.c ?? []).filter((c) => !c.p.hidden && c.k !== "toast");
     const from = Math.max(0, items.length - this.windowSize);
     const shown = items.slice(from);
     const center = (el, key) => h_flex().id(key).w_full().justify_center().px(24).child(v_flex().w_full().max_w(COLUMN).min_w(0).child(el));
@@ -488,6 +491,10 @@ export default class OmpNative extends View {
     if (doc.suspended) el = el.child(this.suspendedEl(t));
     el = el.when(!!dockEl, (r) => r.child(dockEl));
     for (const c of floating) el = el.child(this.floating(R, c, t));
+    if (toasts.length) {
+      el = el.child(div().id("toasts").absolute().left(0).right(0).bottom(dockEl ? 170 : 24).flex().justify_center()
+        .child(v_flex().gap(6).items_center().children(toasts.map((c) => R.node(c)))));
+    }
     if (this.menu && this.menu.sf === sf.id) el = el.child(this.menuEl(sf, t));
     if (this.phase === "exited") el = el.child(this.exitBar(t));
     this.ticking = env.ticking;
