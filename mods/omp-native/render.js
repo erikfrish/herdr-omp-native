@@ -14,6 +14,7 @@ import { plain } from "./doc.js";
 import { highlightLine } from "./highlight.js";
 import { withPalette, mix, contrast } from "./palette.js";
 import { swipeWay } from "./swipe.js";
+import { SPIN, EFFORT, iconGlyph, toolGlyph, keycap } from "./glyphs.js";
 
 export { withPalette };
 
@@ -39,39 +40,6 @@ function wordChunks(w) {
   }
   return out;
 }
-const SPIN = {
-  dots: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
-  braille: ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"],
-  starburst: ["✶", "✸", "✹", "✺", "✹", "✸"],
-  orbit: ["◜", "◠", "◝", "◞", "◡", "◟"],
-};
-const EFFORT = { off: "○", minimal: "◔", low: "◔", medium: "◑", high: "◕", xhigh: "●", max: "✹" };
-
-// Icon names omp uses → a glyph every UI font has.
-const ICONS = {
-  copy: "⧉", edit: "✎", refresh: "↻", rewind: "↺", branch: "⑂", chev: "⌄", "chev-down": "⌄", "chev-right": "›", "chev-up": "⌃",
-  lightbulb: "✦", model: "◇", cpu: "◇", swap: "⇄", rocket: "➚", advisor: "◎", agents: "⚇", users: "⚇", wave: "∿", plan: "☰", history: "↺",
-  loop: "↻", fast: "»", extension: "⬡", todo: "☑", cart: "⊞", sparkles: "✦", list: "☰", search: "⌕", close: "✕", x: "✕",
-  check: "✓", "check-circle": "✓", warning: "⚠", alert: "⚠", error: "✕", info: "ⓘ", folder: "▸", file: "▤", gear: "⚙",
-  settings: "⚙", key: "⚿", lock: "⚿", user: "◉", clock: "◷", time: "◷", play: "▶", stop: "■", pause: "❚❚", trash: "⌫",
-  plus: "+", minus: "−", dot: "•", star: "★", link: "↗", external: "↗", terminal: "❯", "context.compaction": "↘",
-  bash: "❯", shell: "❯", read: "▤", write: "✚", grep: "⌕", glob: "⌕", find: "⌕", web_search: "◍", fetch: "◍", browser: "◍",
-  task: "⚇", eval: "λ", lsp: "{}", ask: "?", ast_grep: "⌕", ast_edit: "✎", debug: "⚑", image: "▧", diff: "±", git: "⑂",
-  thinking: "∴", memory: "◈", mcp: "⬡", hub: "◫", queue: "≡", attach: "⌁", mic: "◖", send: "↵", enter: "↵", up: "↑", down: "↓",
-  brain: "◈", broadcast: "◉", bug: "⚑", clipboard: "▤", compass: "◎", compress: "↘", computer: "▭", context: "◔",
-  "context.speculation": "◔", database: "≣", doc: "▤", download: "↓", eraser: "⌫", expand: "⤢", export: "↗", gauge: "◔",
-  ghost: "◌", "git-branch": "⑂", globe: "◍", goal: "◎", hammer: "⚒", handoff: "⇥", home: "⌂", host: "▭", inbox: "▥",
-  ink: "✎", job: "◷", jobs: "◷", "key-round": "⚿", keyboard: "⌨", "log-in": "→", message: "◫", news: "▤",
-  "octagon-alert": "⚠", open: "↗", output: "▤", package: "▣", pen: "✎", pencil: "✎", pending: "◌", pin: "◆",
-  plugins: "⬡", power: "◉", prewalk: "»", question: "?", redo: "↷", repeat: "↻", restart: "↻", review: "◎", rule: "─",
-  session: "◫", share: "↗", shield: "◇", "shield-alert": "⚠", skill: "✦", sliders: "☰", stats: "▥", stethoscope: "✚",
-  success: "✓", throughput: "»", tools: "⚒", tree: "⑂", vibrate: "∿", voice: "◖", wand: "✦", warn: "⚠", wrench: "⚒",
-  "x-circle": "✕", wait: "◷", appearance: "◐", interaction: "⌨", files: "▤", tasks: "☑", providers: "◆",
-  "tab.appearance": "◐", "tab.context": "◔", "tab.files": "▤", "tab.interaction": "⌨", "tab.memory": "◈", "tab.model": "◇",
-  "tab.providers": "◆", "tab.shell": "❯", "tab.tasks": "☑", "tab.tools": "⚒",
-};
-const TOOL_ICON = (name) => ICONS[name] ?? (String(name).startsWith("mcp__") ? "⬡" : "◇");
-const KEYCAP = { enter: "⏎", escape: "esc", esc: "esc", tab: "⇥", shift: "⇧", ctrl: "ctrl", alt: "alt", up: "↑", down: "↓", left: "←", right: "→", backspace: "⌫", space: "space", cmd: "⌘", meta: "⌘" };
 
 export class Renderer {
   /**
@@ -198,7 +166,7 @@ export class Renderer {
   }
 
   icon(name, color, size = 13) {
-    const g = ICONS[name] ?? (name?.startsWith("provider:") ? "◆" : "•");
+    const g = iconGlyph(name);
     return div().flex_none().text_size(size).text_color(color ?? this.t.muted).child(g);
   }
 
@@ -206,7 +174,7 @@ export class Renderer {
     // `color`: on a filled (accent) button the caps take its text colour; muted would vanish.
     return h_flex().flex_none().gap(3).children((keys ?? []).map((k, i) => div().id(`kc-${i}`).flex_none().px(5).h(size + 7)
       .flex().items_center().rounded(4).border_1().border_color(color ? mix(color, this.t.accent, 0.5) : this.t.border).text_size(size).font_family(this.e.mono)
-      .text_color(color ?? this.t.muted).child(KEYCAP[String(k).toLowerCase()] ?? String(k))));
+      .text_color(color ?? this.t.muted).child(keycap(k))));
   }
 
   // ─── events ──────────────────────────────────────────────────────────────
@@ -1170,7 +1138,7 @@ export class Renderer {
     // Head: 24px, unframed; its hover fill bleeds 6px past the text edge.
     const head = h_flex().id(`th-${n.id}`).h(24).mx(-6).px(6).rounded(7).gap(8).items_center().min_w(0)
       .when(!!p.collapsible, (h) => h.cursor_pointer().hover((x) => x.bg(t.line1)))
-      .child(div().flex_none().w(14).text_size(13).text_color(iconColor).when(running && !asking, (x) => x.loop("opacity", { from: 0.45, to: 1, period: 1200 })).child(TOOL_ICON(p.name)))
+      .child(div().flex_none().w(14).text_size(13).text_color(iconColor).when(running && !asking, (x) => x.loop("opacity", { from: 0.45, to: 1, period: 1200 })).child(toolGlyph(p.name)))
       .child(div().flex_none().text_size(13).font_medium().text_color(t.omp?.toolTitle ?? t.foreground).child(plain(p.title) || p.name))
       .when(p.target != null, (h) => h.child(this.toolTarget(p)))
       .children((p.badges ?? []).map((b, i) => div().id(`tb-${i}`).flex_none().h(20).px(8).flex().items_center().rounded(10).border_1().border_color(t.line2).bg(t.line1)
@@ -1289,7 +1257,7 @@ export class Renderer {
     return v_flex().gap(3).min_w(0)
       .child(top)
       .when(!!p.tool, (el) => el.child(h_flex().gap(6).pl(24 + (p.depth ?? 0) * 16).text_size(12.5).text_color(t.dim)
-        .child(div().child(TOOL_ICON(p.tool.name))).child(div().child(p.tool.name)).when(p.tool.intent != null, (x) => x.child(this.text(p.tool.intent, { size: 12.5, nowrap: true }).text_color(t.dim)))))
+        .child(div().child(toolGlyph(p.tool.name))).child(div().child(p.tool.name)).when(p.tool.intent != null, (x) => x.child(this.text(p.tool.intent, { size: 12.5, nowrap: true }).text_color(t.dim)))))
       .when(!collapsed && n.c.length > 0, (el) => el.child(v_flex().gap(6).pl(24).children(this.children(n))));
   }
 

@@ -14,6 +14,7 @@ crop=${CROP:-771x1290+497+76}
 fuzz=${FUZZ:-3}
 update=${1:-}
 mkdir -p "$out"
+"$lab" herdr-app status >/dev/null 2>&1 || { echo "no lab window: start it with scripts/xlab herdr-app" >&2; exit 1; }
 app=$("$lab" sh -c 'printf %s "$HERDR_APP_HOME"')
 data="$app/data/omp-native"
 space=$("$lab" herdr-app ls | jq -r '[.spaces[] | .id][0]')
@@ -37,8 +38,12 @@ scenario() { # name, fake, env
     sleep 0.25
   done
   sleep 2
-  "$lab" herdr-app shot "$out/$name.full.png" >/dev/null
-  magick "$out/$name.full.png" -crop "$crop" +repage "$out/$name.now.png" && rm -f "$out/$name.full.png"
+  rm -f "$out/$name.now.png"
+  if ! "$lab" herdr-app shot "$out/$name.full.png" >/dev/null || ! magick "$out/$name.full.png" -crop "$crop" +repage "$out/$name.now.png"; then
+    echo "$name: no capture" >&2
+    return 1
+  fi
+  rm -f "$out/$name.full.png"
   tab=$("$lab" herdr-app status | jq -r .tab)
   "$lab" herdr-app do tab.close "{\"id\":\"$tab\",\"confirmed\":true}" >/dev/null
   "$lab" hc kill "omp-native-$id" >/dev/null 2>&1

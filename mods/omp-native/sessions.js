@@ -10,15 +10,6 @@ export function isSessionFile(root, file) {
   return rest.length === 2 && rest.every((s) => s.length > 0);
 }
 
-/** The session to resume for `file`: a subagent's transcript gives its session (an older
- *  host could have saved one), anything else is itself. */
-export function sessionOf(root, file) {
-  const base = root.replace(/\/+$/, "");
-  if (!file.startsWith(`${base}/`) || !file.endsWith(".jsonl")) return file;
-  const rest = file.slice(base.length + 1).split("/");
-  return rest.length === 3 && rest.every((s) => s.length > 0) ? `${base}/${rest[0]}/${rest[1]}.jsonl` : file;
-}
-
 /** omp's folders under `root` for a cwd's sessions: the path below home (or from /) with
  *  "/" as "-". */
 export function sessionDirs(root, cwd, home) {
@@ -30,4 +21,10 @@ export function sessionDirs(root, cwd, home) {
   else if (abs.startsWith(`${h}/`)) out.push(`-${abs.slice(h.length + 1).replace(/\//g, "-")}`);
   out.push(abs.replace(/\//g, "-"));
   return out.map((d) => `${base}/${d}`);
+}
+
+/** A session title for a tab or notification: no private-use (Nerd Font) glyphs, spaces
+ *  collapsed, at most `max` characters; "" for none. */
+export function cleanTitle(title, max = 80) {
+  return String(title ?? "").replace(/[\u{e000}-\u{f8ff}\u{f0000}-\u{10ffff}]/gu, "").replace(/\s+/g, " ").trim().slice(0, max);
 }

@@ -25,7 +25,7 @@ import * as os from "node:os";
 import { TspDoc } from "./doc.js";
 import { contextLabels } from "./ctx.js";
 import { imageSize } from "./images.js";
-import { isSessionFile, sessionDirs, sessionOf } from "./sessions.js";
+import { isSessionFile, sessionDirs } from "./sessions.js";
 import type { Socket } from "bun";
 import { type OutMsg, OutputParser } from "./wire.ts";
 
@@ -37,7 +37,6 @@ for (let i = 0; i < (dash < 0 ? argv.length : dash); i += 2) opts[argv[i]!.repla
 const command = dash < 0 ? ["omp"] : argv.slice(dash + 1);
 // --resume <session file>: omp continues it (and the host keeps tracking that file).
 const sessionsRoot = path.join(process.env.OMP_NATIVE_HOME || os.homedir(), ".omp", "agent", "sessions");
-if (opts.resume) opts.resume = sessionOf(sessionsRoot, opts.resume);
 if (opts.resume) command.push("--resume", opts.resume);
 const statePath = opts.state;
 // Beside the state file by default; never a directory other users share.

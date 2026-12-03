@@ -23,7 +23,7 @@ import { isDark } from "./palette.js";
 import { MOD, resolvePane, strayHosts, liveMap } from "./panes.js";
 import { drawPicker, drawPrefs } from "./sheets.js";
 import { Lines } from "./lines.js";
-import { sessionDirs } from "./sessions.js";
+import { cleanTitle, sessionDirs } from "./sessions.js";
 
 /** Session id → pane id for every copy (localStorage is shared and kept across restarts). */
 const readPaneMap = () => {
@@ -55,7 +55,7 @@ const dataDir = () => `${home_()}/data/${MOD}`;
 
 /** `title`: a resumed session's title, the tab's name until omp sends one (it doesn't on resume). */
 function openSession(cwd, resume, title = null) {
-  const name = title && title !== "(untitled)" ? String(title).replace(/\s+/g, " ").trim().slice(0, 40) : "omp";
+  const name = cleanTitle(title, 40) || "omp";
   run("tab.new", { name, mod: MOD, props: { id: Date.now().toString(36), cwd, ...(resume ? { resume, title: name } : {}) } });
 }
 
@@ -78,7 +78,7 @@ async function recentSessions(cwd) {
         } catch {}
       }
       const m = /^(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)/.exec(n);
-      out.push({ path, title: title.replace(/[\u{e000}-\u{f8ff}\u{f0000}-\u{10ffff}]/gu, "").trim() || "(untitled)", at: m ? `${m[1]} ${m[2]}:${m[3]}` : "" });
+      out.push({ path, title: cleanTitle(title), at: m ? `${m[1]} ${m[2]}:${m[3]}` : "" });
     }
     if (out.length) return out;
   }
@@ -536,7 +536,7 @@ export default class OmpNative extends View {
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(cwd)))
       .child(row(0, "New session", at === 0 ? "⏎" : ""))
       .child(div().pt(6).text_size(11.5).text_color(t.dim).child("Continue a recent session in this folder  ↑↓"))
-      .children(recent.map((r, i) => row(i + 1, r.title, at === i + 1 ? `${r.at}  ⏎` : r.at)));
+      .children(recent.map((r, i) => row(i + 1, r.title || "(untitled)", at === i + 1 ? `${r.at}  ⏎` : r.at)));
   }
 
   /** A terminal program owns omp's pane: show the host's terminal (it carries the program) in a window. */
@@ -718,7 +718,7 @@ export default class OmpNative extends View {
     if (this.looking()) return;
     if (this.hostTerminal && panes().some((p) => p.terminal === this.hostTerminal)) return;
     const pane = this.pane ? panes().find((p) => p.pane === this.pane) : null;
-    const title = (this.title || "omp").replace(/[\u{e000}-\u{f8ff}\u{f0000}-\u{10ffff}]/gu, "").trim() || "omp";
+    const title = cleanTitle(this.title) || "omp";
     notify({
       title: state === "blocked" ? `omp needs you: ${title}` : `omp finished: ${title}`,
       body: state === "blocked" ? "Waiting for an answer or an approval." : undefined,
@@ -734,7 +734,7 @@ export default class OmpNative extends View {
     const pane = panes().find((p) => p.pane === this.pane);
     const tab = pane && spaces().flatMap((s) => s.tabs ?? []).find((x) => x.id === pane.tab);
     if (!tab) return;
-    const name = this.title.replace(/[\u{e000}-\u{f8ff}\u{f0000}-\u{10ffff}]/gu, "").replace(/\s+/g, " ").trim().slice(0, 40);
+    const name = cleanTitle(this.title, 40);
     if (!name || name === tab.name) return;
     const ours = tab.name === "omp" || tab.name === this.tabName || !tab.name || /^\d+$/.test(tab.name);
     if (!ours) return;

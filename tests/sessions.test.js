@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isSessionFile, sessionDirs, sessionOf } from "../mods/omp-native/sessions.js";
+import { cleanTitle, isSessionFile, sessionDirs } from "../mods/omp-native/sessions.js";
 
 const root = "/h/.omp/agent/sessions";
 
@@ -16,10 +16,10 @@ test("files outside the sessions root or not transcripts are not sessions", () =
   expect(isSessionFile(`${root}/`, `${root}/-tmp/a.jsonl`)).toBe(true);
 });
 
-test("resuming a saved subagent transcript continues its session instead", () => {
-  expect(sessionOf(root, `${root}/-tmp/2026-12-02T16-58_01a2/HostProtocolReview.jsonl`)).toBe(`${root}/-tmp/2026-12-02T16-58_01a2.jsonl`);
-  expect(sessionOf(root, `${root}/-tmp/2026-12-02T16-58_01a2.jsonl`)).toBe(`${root}/-tmp/2026-12-02T16-58_01a2.jsonl`);
-  expect(sessionOf(root, "/elsewhere/a/b/c.jsonl")).toBe("/elsewhere/a/b/c.jsonl");
+test("titles lose Nerd Font glyphs and runs of spaces, and are cut to the length asked", () => {
+  expect(cleanTitle("\u{f0135} E2E:  Append\n check ")).toBe("E2E: Append check");
+  expect(cleanTitle("abcdef", 3)).toBe("abc");
+  expect(cleanTitle(null)).toBe("");
 });
 
 test("a cwd's session folders: below home as -<path>, and from /", () => {
