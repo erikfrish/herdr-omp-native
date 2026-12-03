@@ -53,8 +53,10 @@ const TAB_KEYS = [["tab", "omp_native_tab", "\t"], ["shift-tab", "omp_native_bac
 const home_ = () => appHome().replace(/\/+$/, "");
 const dataDir = () => `${home_()}/data/${MOD}`;
 
-function openSession(cwd, resume) {
-  run("tab.new", { name: "omp", mod: MOD, props: { id: Date.now().toString(36), cwd, ...(resume ? { resume } : {}) } });
+/** `title`: a resumed session's title, the tab's name until omp sends one (it doesn't on resume). */
+function openSession(cwd, resume, title = null) {
+  const name = title && title !== "(untitled)" ? String(title).replace(/\s+/g, " ").trim().slice(0, 40) : "omp";
+  run("tab.new", { name, mod: MOD, props: { id: Date.now().toString(36), cwd, ...(resume ? { resume, title: name } : {}) } });
 }
 
 /** This folder's five newest omp sessions: { path, title, at }. Read through the shell:
@@ -133,6 +135,8 @@ export default class OmpNative extends View {
     this.cwd = p.cwd || home();
     /** A session file to continue (the launcher's "continue" choice). */
     this.resume = typeof p.resume === "string" ? p.resume : null;
+    /** The tab's name given at opening (a resumed session's title): still ours to rename. */
+    this.tabName = typeof p.title === "string" ? p.title : undefined;
     /** Extra omp arguments from the pane's props (`args`: ["--approval-mode", "always-ask"]). */
     this.ompArgs = Array.isArray(p.args) ? p.args.map(String) : [];
     this.surfaces = new Map(); // id → { id, mode, role, title, open, doc }
@@ -504,7 +508,7 @@ export default class OmpNative extends View {
     // Choice 0 is a new session, 1… the recent ones; arrows move it, Enter opens it.
     const at = Math.max(0, Math.min(recent.length, this.choice ?? 0));
     const open = (i) => {
-      openSession(cwd, i === 0 ? null : recent[i - 1].path);
+      openSession(cwd, i === 0 ? null : recent[i - 1].path, i === 0 ? null : recent[i - 1].title);
       close();
     };
     const row = (i, title, detail) => {
@@ -631,14 +635,18 @@ export default class OmpNative extends View {
   /** In a tab of just this view and its host, the view is zoomed so the host never shows
    *  (adoption can land before Herdr has laid the new pane out, and zooming is a toggle). */
   keepZoomed() {
-    if (checking() || !this.pane || !this.hostTerminal) return;
+    if (checking() || !this.pane) return;
     const all = panes();
     const mine = all.find((p) => p.pane === this.pane);
     if (!mine || mine.zoomed) return;
     // Zooming toggles, and `zoomed` may lag the request: never ask twice within 3 s.
     if (Date.now() - (this.zoomAt ?? 0) < 3000) return;
+    // The host's terminal by its name too: a tab shown after Herdr restarts is split until
+    // the host's snapshot names it, which takes seconds while omp starts.
+    const host = this.hostTerminal ?? terminals().find((x) => x.name === `omp-native-${this.id}`)?.address;
+    if (!host) return;
     const tab = all.filter((p) => p.tab === mine.tab);
-    if (tab.length === 2 && tab.some((p) => p.terminal === this.hostTerminal)) {
+    if (tab.length === 2 && tab.some((p) => p.terminal === host)) {
       this.zoomAt = Date.now();
       run("pane.zoom", { pane: this.pane });
     }

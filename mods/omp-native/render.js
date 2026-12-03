@@ -50,7 +50,7 @@ const EFFORT = { off: "○", minimal: "◔", low: "◔", medium: "◑", high: "�
 // Icon names omp uses → a glyph every UI font has.
 const ICONS = {
   copy: "⧉", edit: "✎", refresh: "↻", rewind: "↺", branch: "⑂", chev: "⌄", "chev-down": "⌄", "chev-right": "›", "chev-up": "⌃",
-  lightbulb: "✦", model: "◇", cpu: "◇", swap: "⇄", rocket: "➚", advisor: "◎", agents: "⚇", wave: "∿", plan: "☰", history: "↺",
+  lightbulb: "✦", model: "◇", cpu: "◇", swap: "⇄", rocket: "➚", advisor: "◎", agents: "⚇", users: "⚇", wave: "∿", plan: "☰", history: "↺",
   loop: "↻", fast: "»", extension: "⬡", todo: "☑", cart: "⊞", sparkles: "✦", list: "☰", search: "⌕", close: "✕", x: "✕",
   check: "✓", "check-circle": "✓", warning: "⚠", alert: "⚠", error: "✕", info: "ⓘ", folder: "▸", file: "▤", gear: "⚙",
   settings: "⚙", key: "⚿", lock: "⚿", user: "◉", clock: "◷", time: "◷", play: "▶", stop: "■", pause: "❚❚", trash: "⌫",
@@ -58,6 +58,17 @@ const ICONS = {
   bash: "❯", shell: "❯", read: "▤", write: "✚", grep: "⌕", glob: "⌕", find: "⌕", web_search: "◍", fetch: "◍", browser: "◍",
   task: "⚇", eval: "λ", lsp: "{}", ask: "?", ast_grep: "⌕", ast_edit: "✎", debug: "⚑", image: "▧", diff: "±", git: "⑂",
   thinking: "∴", memory: "◈", mcp: "⬡", hub: "◫", queue: "≡", attach: "⌁", mic: "◖", send: "↵", enter: "↵", up: "↑", down: "↓",
+  brain: "◈", broadcast: "◉", bug: "⚑", clipboard: "▤", compass: "◎", compress: "↘", computer: "▭", context: "◔",
+  "context.speculation": "◔", database: "≣", doc: "▤", download: "↓", eraser: "⌫", expand: "⤢", export: "↗", gauge: "◔",
+  ghost: "◌", "git-branch": "⑂", globe: "◍", goal: "◎", hammer: "⚒", handoff: "⇥", home: "⌂", host: "▭", inbox: "▥",
+  ink: "✎", job: "◷", jobs: "◷", "key-round": "⚿", keyboard: "⌨", "log-in": "→", message: "◫", news: "▤",
+  "octagon-alert": "⚠", open: "↗", output: "▤", package: "▣", pen: "✎", pencil: "✎", pending: "◌", pin: "◆",
+  plugins: "⬡", power: "◉", prewalk: "»", question: "?", redo: "↷", repeat: "↻", restart: "↻", review: "◎", rule: "─",
+  session: "◫", share: "↗", shield: "◇", "shield-alert": "⚠", skill: "✦", sliders: "☰", stats: "▥", stethoscope: "✚",
+  success: "✓", throughput: "»", tools: "⚒", tree: "⑂", vibrate: "∿", voice: "◖", wand: "✦", warn: "⚠", wrench: "⚒",
+  "x-circle": "✕", wait: "◷", appearance: "◐", interaction: "⌨", files: "▤", tasks: "☑", providers: "◆",
+  "tab.appearance": "◐", "tab.context": "◔", "tab.files": "▤", "tab.interaction": "⌨", "tab.memory": "◈", "tab.model": "◇",
+  "tab.providers": "◆", "tab.shell": "❯", "tab.tasks": "☑", "tab.tools": "⚒",
 };
 const TOOL_ICON = (name) => ICONS[name] ?? (String(name).startsWith("mcp__") ? "⬡" : "◇");
 const KEYCAP = { enter: "⏎", escape: "esc", esc: "esc", tab: "⇥", shift: "⇧", ctrl: "ctrl", alt: "alt", up: "↑", down: "↓", left: "←", right: "→", backspace: "⌫", space: "space", cmd: "⌘", meta: "⌘" };
@@ -640,7 +651,10 @@ export class Renderer {
     // `w`/`h` are the picture's own pixels (from the node, else read from the blob by the
     // host): fit them in the column, thumbnails smaller; unknown, a box the image fits into.
     const thumb = String(p.role ?? "").includes("reads");
-    const [mw, mh] = thumb ? [360, 200] : [Math.min(COLUMN_W, this.e.width ?? COLUMN_W), 480];
+    // In your own bubble (540 px, 16 px padding) a picture fits the bubble, not the column.
+    let inBubble = false;
+    for (let a = n.parent; a && !inBubble; a = a.parent) inBubble = a.p?.role === "omp.user";
+    const [mw, mh] = thumb ? [360, 200] : [Math.min(inBubble ? 508 : COLUMN_W, this.e.width ?? COLUMN_W), 480];
     const own = !p.w || !p.h ? this.e.blobSize?.(p.blob) : null;
     const w = p.w || own?.w || mw;
     const h = p.h || own?.h || mh;
@@ -1174,9 +1188,15 @@ export class Renderer {
     let body = null;
     if (kids.length && (!collapsed || (prev && prev !== "none"))) {
       let inner = v_flex().min_w(0).gap(0).children(kids.map((c, i) => this.toolPart(c, n, i)));
-      if (collapsed && prev?.lines) inner = inner.max_h(prev.lines * 17 + 24).overflow_hidden();
+      // A collapsed preview of N lines: clamped only when the body is longer (a line count,
+      // not pixels), with a row that opens the rest, so a cut is never silent.
+      const total = collapsed && prev?.lines ? kids.reduce((s, c) => s + lineCount(c), 0) : 0;
+      const cut = total > prev?.lines + 1;
+      if (cut) inner = inner.max_h(prev.lines * 17 + 24).overflow_hidden();
       // Body: one frame, radius 12, code fill, 1px ring; an error ring at 45%.
-      body = v_flex().min_w(0).rounded(12).border_1().border_color(error ? mix(t.error, t.background, 0.45) : t.line2).bg(t.codeFill).overflow_hidden().child(inner);
+      body = v_flex().min_w(0).rounded(12).border_1().border_color(error ? mix(t.error, t.background, 0.45) : t.line2).bg(t.codeFill).overflow_hidden().child(inner)
+        .when(cut, (el) => el.child(this.act(n, h_flex().id(`tm-${n.id}`).h(26).px(14).items_center().border_t(1).border_color(t.line1).text_size(11.5)
+          .text_color(t.muted).hover((s) => s.text_color(t.foreground)).child(`Show all  ·  ${total - prev.lines} more lines`), { click: (cx) => this.run(n, "toggle", null, cx) })));
     }
     return v_flex().min_w(0).gap(6).child(headEl).when(!!body, (el) => el.child(body));
   }
@@ -1354,6 +1374,20 @@ export class Renderer {
           .child(headNode ? this.node(headNode) : this.text(n.p.head ?? "", { size: 13 }).font_weight(550)))
         .child(v_flex().pl(22).gap(8).text_color(t.secondary).children(body.map((c) => this.node(c)))));
   }
+}
+
+/** About how many text lines a node draws: blocks of text count theirs (a node with its own
+ *  preview at most that many, plus its "more" row), a row is one line, others add up. */
+function lineCount(n) {
+  if (!n || n.p.hidden) return 0;
+  if (n.k === "text") return 1;
+  if (n.k === "ansi" || n.k === "code" || n.k === "md" || n.k === "diff") {
+    const lines = n.k === "diff" && Array.isArray(n.p.hunks) ? n.p.hunks.reduce((s, h) => s + (h.lines?.length ?? 0) + 1, 0) : String(n.p.text ?? "").replace(/\n$/, "").split("\n").length;
+    const lim = n.p.preview?.lines ?? n.p.preview?.tail;
+    return lim && lines > lim ? lim + 1 : lines;
+  }
+  if (n.k === "row" || n.k === "seg" || n.k === "button" || n.k === "kbd" || n.k === "badge") return 1;
+  return (n.c ?? []).reduce((s, c) => s + lineCount(c), 0);
 }
 
 export function dur(ms) {

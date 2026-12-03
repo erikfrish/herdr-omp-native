@@ -281,7 +281,7 @@ export function drawPrefs(n, R, env) {
       return h_flex().id(`pp-${pg.id}`).mx(6).px(8).h(28).gap(8).items_center().rounded(6).text_size(13)
         .when(on, (el) => el.bg(t.selected ?? t.hover)).when(!on, (el) => el.text_color(t.muted))
         .when(!pg.disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => emit({ ev: "action", act: "page", value: pg.id })))
-        .when(!!pg.icon, (el) => el.child(R.icon(pg.icon, t.muted)))
+        .when(!!pg.icon, (el) => el.child(div().flex_none().w(16).flex().justify_center().child(R.icon(pg.icon, t.muted))))
         .child(div().flex_1().truncate().child(pg.label))
         .when(!!pg.changed, (el) => el.child(div().font_family(R.e.mono).text_size(11).text_color(t.accent).child(String(pg.changed))));
     }));
@@ -290,9 +290,10 @@ export function drawPrefs(n, R, env) {
     const editing = p.editing?.row === row.id ? p.editing : null;
     switch (c.k) {
       case "switch":
-        return div().id(`sw-${row.id}`).flex_none().w(34).h(20).rounded(10).relative().cursor_pointer().bg(c.on ? t.accent : t.hover ?? t.border)
+        // Off: a 22% track with a light thumb (a 6% track vanished on dark themes); on: accent.
+        return div().id(`sw-${row.id}`).flex_none().w(34).h(20).rounded(10).relative().cursor_pointer().bg(c.on ? t.accent : t.line4 ?? t.border)
           .on_click((_e, cx) => { cx.stop_propagation(); emit({ ev: "change", item: row.id, value: !c.on }); })
-          .child(div().absolute().top(2).left(c.on ? 16 : 2).w(16).h(16).rounded(8).bg(t.background));
+          .child(div().absolute().top(2).left(c.on ? 16 : 2).w(16).h(16).rounded(8).bg(c.on ? t.accent_foreground ?? t.background : t.secondary ?? t.foreground));
       case "choice": {
         const opts = c.options ?? [];
         if ((c.style === "segmented" || (c.style !== "menu" && opts.length <= 4)) && !editing) {
