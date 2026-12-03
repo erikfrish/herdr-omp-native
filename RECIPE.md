@@ -12,8 +12,8 @@ list with its status, and keeps running when Herdr quits.
 
 One pane, the session view, on the theme's `background`, UI text 13 px, prose 14 px:
 
-- **Transcript** (scrolls; the newest 30 top-level entries, older ones behind a
-  "Show N earlier" pill): a centered column 880 px wide at most, 16 px side padding.
+- **Transcript** (scrolls; only the entries within 600 px of the viewport are drawn, the
+  rest stand in as spacers of their measured height): a centered column 880 px wide at most, 16 px side padding.
   - Your turns: right-aligned bubbles, max 540 px, radius 18 with a 6 px bottom-right
     corner, a neutral fill (`line2`: the foreground mixed into the background), padding 16×10.
   - Answers: markdown, selectable, links underlined in `accent`.
@@ -40,15 +40,19 @@ One pane, the session view, on the theme's `background`, UI text 13 px, prose 14
   host's terminal, so the Agents list and the tab show it like any agent. A finished turn
   turns idle once you look at the tab. The terminal also carries `omp.ctx`
   (`tokens/window/percent`) and `omp.model` labels.
-- **Keys:** go to omp as a terminal would send them (xterm or kitty encoding, as omp asks).
-  Enter sends, Shift+Enter is a new line, Esc stops, Tab completes, Shift+Tab cycles
-  thinking, `/` opens commands, PgUp/PgDn page the transcript. Ctrl+V is omp's own paste
-  (images too), Ctrl+Shift+V pastes text, Ctrl+C copies a transcript selection (else goes
-  to omp), Ctrl+Z is an undo step in the composer, Ctrl+G opens `$EDITOR` in a window.
-  Ctrl and Alt chords on a Cyrillic layout are sent as the QWERTY key.
-- **Mouse:** click places omp's caret in the composer; drag selects (past a line's end and
-  across lines), double-click selects a word; typing, Backspace, cut and paste replace the
-  selection. Right-click a turn for omp's menu (plus Copy). Drag a deck card right (yes),
+- **Composer:** a native text area (GPUI `Textarea`): typing, the caret, selection
+  (mouse, double-click, Ctrl+A), undo, cut/copy and IME are its own. Each change goes to
+  omp as an `edit` event (the replaced span, the caret, the old length); omp's own changes
+  to the draft (a recalled message, an accepted completion, the clear after sending) are
+  written back, and echoes of drafts typed ahead are recognised and left alone. Enter
+  clears it at once, as omp will.
+- **Keys omp gets:** Enter sends, Shift+Enter is a new line, Esc stops, Tab completes,
+  Shift+Tab cycles thinking, Up/Down are history (with no draft) or move through completions,
+  PgUp/PgDn page the transcript, Ctrl+V is omp's own paste (images too), Ctrl+C stops omp
+  without a selection, Ctrl+G opens `$EDITOR`, Alt chords; outside the composer every key
+  goes to omp as a terminal would send it (xterm or kitty encoding, as omp asks). Ctrl and
+  Alt chords on a Cyrillic layout are sent as the QWERTY key.
+- **Mouse:** right-click a turn for omp's menu (plus Copy). Drag a deck card right (yes),
   left (no) or up (skip). Links open http(s) only. Files dropped on the view are pasted as
   their paths.
 - **`!` commands and `$EDITOR`:** while omp hands its pane to a terminal program, that
@@ -90,8 +94,11 @@ One pane, the session view, on the theme's `background`, UI text 13 px, prose 14
 - Herdr focuses the host's terminal for `agent.next` and notifications; the view (and the
   Agents list) must hand the focus back to the view's pane.
 - `image()` paths resolve against the app home: blobs are passed as paths relative to it.
-- No IME composition: Herdr gives mods no input-method handler. Tern-only parts of omp
-  (the browser's picture-in-picture, plugin blocks, program stylesheets) are not drawn.
+- The composer's text area takes Enter, Tab, Esc, Up/Down, PgUp/PgDn, Ctrl+V and Ctrl+C
+  through its own bindings before any key handler: they are bound over it (`OmpComposer >
+  Input`), and its focus events don't fire, so the view tells it has the keyboard by its
+  own handle not having it. Tern-only parts of omp (the browser's picture-in-picture,
+  plugin blocks, program stylesheets) are not drawn.
 
 ## Done when
 

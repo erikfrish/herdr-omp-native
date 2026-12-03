@@ -11,7 +11,7 @@
 // mirrors the documents and sends keys and pointer events back.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle, Textarea } from "gpui-base";
 import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, terminals, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
 import net from "net";
 import { fps_monitor } from "gpui-fps";
@@ -23,7 +23,9 @@ import { isDark } from "./palette.js";
 import { MOD, resolvePane, strayHosts, liveMap } from "./panes.js";
 import { drawPicker, drawPrefs } from "./sheets.js";
 import { Lines } from "./lines.js";
+import { MARGIN, MEASURE, heightsOf, pageTarget, windowOf } from "./virtual.js";
 import { cleanTitle, sessionDirs } from "./sessions.js";
+import { Composer } from "./composer.js";
 
 /** Session id → pane id for every copy (localStorage is shared and kept across restarts). */
 const readPaneMap = () => {
@@ -42,22 +44,49 @@ let TOOLS = null;
 /** The Tab chords go into Herdr's keymap once, not once per copy. */
 let KEYS_BOUND = false;
 const LOGO = `mods/${MOD}/logo.svg`;
-/** Top-level transcript entries drawn at once; older ones behind "Show earlier". GPUI lays
- *  out every drawn entry on each frame, keystrokes included: 162 entries measured 110 ms a
- *  frame (5–9 fps while typing), so the window is kept short. */
-const WINDOW = 30;
 /** Tern's reader measure, and the composer's (measure − 144). */
 const COLUMN = 880;
 const DOCK_W = 736;
 /** Chords GPUI would use for focus traversal, sent to omp as the bytes a terminal sends. */
 const TAB_KEYS = [["tab", "omp_native_tab", "\t"], ["shift-tab", "omp_native_backtab", "\x1b[Z"]];
+/** Keys the composer's text area would take for itself that are omp's (send, stop, complete,
+ *  history, paste, paging): bound over its own bindings, as [chord, action, context, bytes].
+ *  `hist`: completions are open or the draft is empty (Up/Down are omp's then); `nosel`: no
+ *  selection to copy (Ctrl+C stops omp). Bytes null: handled here (paging). */
+const IN_COMPOSER = "OmpComposer > Input";
+const COMPOSER_KEYS = [
+  ["enter", "omp_native_enter", IN_COMPOSER, "\r"],
+  ["escape", "omp_native_escape", IN_COMPOSER, "\x1b"],
+  ["tab", "omp_native_tab", IN_COMPOSER, "\t"],
+  ["shift-tab", "omp_native_backtab", IN_COMPOSER, "\x1b[Z"],
+  ["ctrl-v", "omp_native_paste", IN_COMPOSER, "\x16"],
+  ["ctrl-c", "omp_native_stop", `(OmpComposer && nosel) > Input`, "\x03"],
+  ["up", "omp_native_up", `(OmpComposer && hist) > Input`, "\x1b[A"],
+  ["down", "omp_native_down", `(OmpComposer && hist) > Input`, "\x1b[B"],
+  ["pageup", "omp_native_pageup", IN_COMPOSER, null],
+  ["pagedown", "omp_native_pagedown", IN_COMPOSER, null],
+];
 
 const home_ = () => appHome().replace(/\/+$/, "");
 const dataDir = () => `${home_()}/data/${MOD}`;
 
+/** omp's composer: the editor in the dock's composer line. */
+function composerNode(doc) {
+  const find = (n) => {
+    if (n.k === "editor" && n.parent?.p.role === "omp.composer.line") return n;
+    for (const c of n.c ?? []) {
+      const f = find(c);
+      if (f) return f;
+    }
+    return null;
+  };
+  const dock = doc.region("dock");
+  return dock ? find(dock) : null;
+}
+
 /** Counters of the `perf` command's log (render timing, key echo and draw latency). */
 function newPerf() {
-  return { renders: 0, renderMs: 0, entries: 0, entryMs: 0, since: Date.now(), keyAt: 0, notifiedAt: 0, echo: [], draw: [] };
+  return { renders: 0, renderMs: 0, entries: 0, entryMs: 0, since: Date.now(), keyAt: 0, notifiedAt: 0, echo: [], draw: [], spans: 0, dock: [] };
 }
 
 /** `title`: a resumed session's title, the tab's name until omp sends one (it doesn't on resume). */
@@ -159,7 +188,12 @@ export default class OmpNative extends View {
     this.selection = null;
     this.outbox = [];
     this.writing = false;
-    this.windowSize = WINDOW;
+    /** Each transcript entry's drawn height (px, its 20 px gap included), by node id. */
+    this.heights = new Map();
+    /** When each drawn entry was mounted (its first size report may be partial). */
+    this.mountedAt = new Map();
+    /** The entries drawn last frame and the scroll offsets they still cover (virtual.js). */
+    this.range = null;
     this.follow = true;
     this.size = null;
     this.sentSize = null;
@@ -169,6 +203,8 @@ export default class OmpNative extends View {
     this.mainScroll = ScrollHandle.new();
     this.pickerScroll = ScrollHandle.new();
     this.editorScroll = ScrollHandle.new();
+    /** omp's composer as a native text area; edits go to omp, omp's own changes come back. */
+    this.composer = checking() ? null : new Composer((ev) => { const sf = this.active(); if (sf) this.emit(sf, ev); });
     const nerd = fonts().find((f) => /^Symbols Nerd Font/.test(f)) ?? fonts().find((f) => /Nerd Font Mono$/.test(f)) ?? fonts().find((f) => /Nerd Font/.test(f));
     this.nerd = nerd ?? null;
     if (checking()) return;
@@ -180,13 +216,16 @@ export default class OmpNative extends View {
     // view they are omp's (completion, thinking level), so bind them to actions here.
     if (!KEYS_BOUND) {
       KEYS_BOUND = true;
-      cx.bind_keys(TAB_KEYS.map(([keystroke, action]) => ({ keystroke, action, context: "OmpNative" })));
+      cx.bind_keys([
+        ...TAB_KEYS.map(([keystroke, action]) => ({ keystroke, action, context: "OmpNative" })),
+        ...COMPOSER_KEYS.map(([keystroke, action, context]) => ({ keystroke, action, context })),
+      ]);
     }
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
         try {
-          if (c === "focus") this.fh.focus();
+          if (c === "focus") this.takeKeyboard();
           else if (c === "perf") this.perf = this.perf ? null : newPerf();
           // Herdr's window has no ShellRoot, so the window-wide HUD is refused: the view
           // draws the monitor in its own corner instead.
@@ -201,7 +240,7 @@ export default class OmpNative extends View {
     this.entries = new Map(); // node id → { entity, rev, ticking }
     this.entryTick = 0;
     cx.timer.every(500, (cx) => {
-      if (this.ticking) cx.notify();
+      if (this.ticking || this.measuring) cx.notify();
       if (!this.pane) this.findPane();
       if (this.adoptLater) {
         this.adoptLater = false;
@@ -227,7 +266,8 @@ export default class OmpNative extends View {
         // echo: a key sent → omp's frame for it read and applied; draw: that frame → the render
         // it asked for (GPUI busy with the window in between); rows: transcript rows drawn.
         const line = `${new Date().toISOString().slice(11, 19)} renders/s ${(p.renders / sec).toFixed(1)} avg ${(p.renderMs / Math.max(1, p.renders)).toFixed(1)}ms entries/s ${(p.entries / sec).toFixed(1)} avg ${(p.entryMs / Math.max(1, p.entries)).toFixed(1)}ms`
-          + ` | keys ${p.echo.length} echo avg ${avg(p.echo)} max ${max(p.echo)}ms draw avg ${avg(p.draw)} max ${max(p.draw)}ms | rows ${this.rowCount ?? 0}`;
+          + ` | keys ${p.echo.length} echo avg ${avg(p.echo)} max ${max(p.echo)}ms draw avg ${avg(p.draw)} max ${max(p.draw)}ms | rows ${this.rowCount ?? 0} of ${this.layout?.ids.length ?? 0}, span changes ${p.spans}`
+          + (p.dock.length ? ` | dock ${p.dock.join(" ")}` : "");
         this.perfLog = [...(this.perfLog ?? []).slice(-40), line];
         writeTextFile(`${dataDir()}/perf-${this.id}.log`, this.perfLog.join("\n"), this.perfText ?? null).then(() => { this.perfText = this.perfLog.join("\n"); }).catch(() => { this.perfText = undefined; });
         this.perf = newPerf();
@@ -237,7 +277,17 @@ export default class OmpNative extends View {
     // Herdr focuses the host's terminal when its agent is picked (Agents list, agent.next,
     // a notification): that pane sits under this one and shows raw host output. Hand the
     // focus straight back to the session view.
-    cx.timer.every(100, () => this.reclaimFocus());
+    cx.timer.every(100, (cx) => {
+      this.reclaimFocus();
+      // Scrolled past what was drawn (wheel, a jump): draw the entries there. Scrolled back to
+      // the newest end: follow it again.
+      const r = this.range;
+      if (r) {
+        if (!this.follow && !this.pageScroll && this.atEnd()) this.follow = true;
+        const y = this.mainScroll.offset().y;
+        if (y < r.lo || y > r.hi) cx.notify();
+      }
+    });
     cx.spawn(async (cx) => this.connect(cx));
   }
 
@@ -361,13 +411,9 @@ export default class OmpNative extends View {
             console.warn("omp-native: bad message", String(e));
           }
         }
-        if (atEnd) {
-          this.follow = true;
-          this.pageAt = null;
-          // Back at the newest: entries opened with "Show earlier" stop costing frames.
-          this.windowSize = WINDOW;
-        }
+        if (atEnd && !this.pageScroll) this.follow = true;
         this.syncEntries(cx);
+        this.syncComposer();
         if (this.perf?.keyAt) {
           this.perf.echo.push(Date.now() - this.perf.keyAt);
           this.perf.keyAt = 0;
@@ -501,6 +547,8 @@ export default class OmpNative extends View {
       e.entity.release();
       ENTRIES.delete(`${this.id}:${id}`);
       this.entries.delete(id);
+      this.heights.delete(id);
+      this.mountedAt.delete(id);
     }
   }
 
@@ -586,7 +634,7 @@ export default class OmpNative extends View {
       closeOverlay(this.ptWindow);
       localStorage.removeItem(`pt:${this.id}`);
       this.ptWindow = null;
-      this.fh.focus();
+      this.takeKeyboard();
     }
   }
 
@@ -677,6 +725,93 @@ export default class OmpNative extends View {
     }
   }
 
+  /** The view takes the keyboard: into the composer while omp's focus is there, else the
+   *  view itself (pickers, forms and other surfaces read keys through it). */
+  takeKeyboard() {
+    const sf = this.active();
+    if (this.composer?.id && sf?.doc.focus === this.composer.id) this.composer.focus();
+    else this.fh.focus();
+  }
+
+  /** omp's composer node after frames: the text area takes omp's own changes, and the
+   *  keyboard follows omp's focus into and out of the composer. */
+  syncComposer() {
+    const sf = this.active();
+    if (!this.composer || !sf) return;
+    const node = composerNode(sf.doc);
+    if (!node) return;
+    this.composer.sync(node);
+    const mine = sf.doc.focus === node.id;
+    // The text area reports no focus of its own: in this pane and not in the view's handle,
+    // the keyboard is in it.
+    const inComposer = focused()?.pane === this.pane && !this.fh.is_focused();
+    if (inComposer && !mine) this.fh.focus();
+    else if (!inComposer && mine && this.fh.is_focused()) this.composer.focus();
+  }
+
+  /** omp's completion list is open over the composer (Up, Down, Tab and Enter are its). */
+  completionOpen() {
+    const layer = this.active()?.doc.region("layer");
+    return (layer?.c ?? []).some((c) => !c.p.hidden && c.k === "overlay" && c.p.anchor && typeof c.p.anchor === "object" && c.p.anchor.caret);
+  }
+
+  /** Keys in the composer that go to omp; the rest are the text area's. */
+  composerForwards(e) {
+    const m = e.modifiers ?? {};
+    const key = chordKey(e);
+    const r = this.composer.state.selected_range();
+    const v = this.composer.value();
+    if (key === "enter") return !m.shift; // Shift+Enter: a new line in the draft
+    if (key === "tab" || key === "escape" || key === "pageup" || key === "pagedown") return true;
+    if (key === "up" || key === "down") {
+      if (m.shift || m.control || m.alt) return false;
+      // Completions, or history at the first (last) line, are omp's; moving between lines is here.
+      if (this.completionOpen()) return true;
+      return key === "up" ? !v.slice(0, r.start).includes("\n") : !v.slice(r.end).includes("\n");
+    }
+    if (m.platform) return false;
+    if (m.control && !m.alt) {
+      // A text field's own chords: select all, undo/redo, cut, copy of a selection, plain-text
+      // paste, and moving/deleting by words.
+      if (["a", "z", "y", "x", "left", "right", "backspace", "delete", "home", "end"].includes(key)) return false;
+      if (key === "c" && r.start !== r.end) return false;
+      if (key === "v" && m.shift) return false;
+      return true; // Ctrl+C (stop), Ctrl+V (omp's smart paste), Ctrl+G, …
+    }
+    return !!m.alt; // Alt+P and the like
+  }
+
+  /** The flags COMPOSER_KEYS' contexts read: Up/Down are omp's with completions open or no
+   *  draft; Ctrl+C stops omp unless there is a selection to copy. */
+  composerContext() {
+    const r = this.composer.state.selected_range();
+    const empty = this.composer.value().length === 0;
+    return `OmpComposer${this.completionOpen() || empty ? " hist" : ""}${r.start === r.end ? " nosel" : ""}`;
+  }
+
+  /** The composer: omp's prompt and mode marks, the native text area, omp's placeholder. */
+  composerEl(n, t) {
+    const p = n.p;
+    const empty = this.composer.value().length === 0;
+    const ctx = this.composerContext();
+    this.composerCtx = ctx;
+    // The text area draws itself; the view redraws only when the flags or the placeholder change.
+    const settle = (cx) => {
+      this.composer.caretMoved();
+      if (this.composerContext() !== this.composerCtx || (this.composer.value().length === 0) !== empty) cx.notify();
+    };
+    const hint = typeof p.placeholder === "string" ? p.placeholder : plain(p.placeholder ?? "");
+    return h_flex().id(`ed-${n.id}`).flex_1().min_w(0).gap(6).items_start().text_size(14.5)
+      .when(p.prompt != null, (el) => el.child(div().flex_none().text_color(t.muted).child(plain(p.prompt))))
+      .when(!!p.mode, (el) => el.child(div().flex_none().px(5).rounded(4).bg(t.hover).text_size(11).text_color(t.muted).child(p.mode)))
+      .child(div().id("composer-text").relative().flex_1().min_w(0).key_context(ctx)
+        .on_key_up((_e, cx) => settle(cx))
+        .on_mouse_up("left", (_e, cx) => settle(cx))
+        .child(Textarea.new(this.composer.state).w_full().text_size(14.5).text_color(t.foreground))
+        .when(empty && !!hint, (el) => el.child(div().absolute().top(0).left(0).right(0).truncate().text_color(t.dim)
+          .child(cleanTitle(hint)))));
+  }
+
   /** The focus is on the host's terminal pane: put it back on this view's pane. And when
    *  Herdr moves the focus onto this pane (a new tab, a tab switch, the launcher closing),
    *  the keyboard follows: Herdr focuses the pane, not the view inside it. Only on that
@@ -688,12 +823,12 @@ export default class OmpNative extends View {
     this.focusedPane = f?.pane ?? null;
     if (!f?.pane) return;
     if (f.pane === this.pane) {
-      if (was !== this.pane && !this.fh.is_focused()) this.fh.focus();
+      if (was !== this.pane) this.takeKeyboard();
       return;
     }
     if (!this.hostTerminal || !panes().some((p) => p.pane === f.pane && p.terminal === this.hostTerminal)) return;
     run("pane.focus", { pane: this.pane });
-    this.fh.focus();
+    this.takeKeyboard();
   }
 
   /** The person has this pane's tab on screen in the focused window. */
@@ -844,6 +979,10 @@ export default class OmpNative extends View {
       cx.notify();
       return;
     }
+    // The native composer has the keyboard (a key here with the view's own handle unfocused
+    // comes from inside it): what a text field does stays its own, the key goes on to it;
+    // omp's keys (send, completion, history, chords) go to omp as before.
+    if (this.composer && !this.fh.is_focused() && !this.composerForwards(e)) return;
     const m = e.modifiers ?? {};
     const key = chordKey(e);
     if (this.edSel && this.editSelectionKey(e, cx)) return;
@@ -965,15 +1104,17 @@ export default class OmpNative extends View {
     let inDock = false;
     for (let p = focus; p; p = p.parent) if (p.id === "dock") inDock = true;
     if (!inDock || (doc.region("layer")?.c ?? []).some((c) => !c.p.hidden)) return false;
-    // Rows: [earlier?] entries… end. Step a few entries; scroll_to_item reveals with the least movement.
-    const count = this.rowCount ?? 0;
-    if (!count) return true;
-    const last = count - 1;
-    this.pageAt = Math.max(0, Math.min(last, (this.pageAt ?? last) + (up ? -3 : 3)));
-    if (this.pageAt >= last) {
-      this.pageAt = null;
-      this.follow = true;
-    } else this.mainScroll.scroll_to_item(this.pageAt);
+    // A page of the viewport: the entry there is drawn and scrolled to with the least movement.
+    const lay = this.layout;
+    if (!lay?.ids.length) return true;
+    const scroll = this.mainScroll;
+    const at = pageTarget(heightsOf(lay.ids, this.heights), { offset: scroll.offset().y, viewport: lay.viewport, pad: lay.pad, up });
+    if (at == null) this.follow = true;
+    else {
+      this.follow = false;
+      // Held until the scroll has moved (or 600 ms): the target must stay drawn till then.
+      this.pageScroll = { at, off: scroll.offset().y, until: Date.now() + 600 };
+    }
     cx.notify();
     return true;
   }
@@ -1025,7 +1166,9 @@ export default class OmpNative extends View {
       blob: (id) => view.blobs.get(id) ?? null,
       blobSize: (id) => view.blobSizes?.get(id) ?? null,
       logo: (size) => view.logo(size),
-      focusView: () => view.fh.focus(),
+      focusView: () => view.takeKeyboard(),
+      // omp's composer is drawn as a native text area (composer.js); other editors as words.
+      nativeEditor: (n) => (view.composer && n.id === view.composer.id ? view.composerEl(n, t) : null),
       // Opened from inside a retained entry, whose cx redraws only that entry: a shared
       // value change redraws the session view too.
       // A menu's items run like the node's own actions (copy, open, toggle, name=value);
@@ -1096,22 +1239,34 @@ export default class OmpNative extends View {
       .track_focus(this.fh)
       .key_context("OmpNative")
       .on_key_down((e, cx) => this.onKey(e, cx))
-      .on_mouse_down("left", (_e, cx) => { this.fh.focus(); this.claimPane(); if (this.menu) { this.menu = null; cx.notify(); } })
+      .on_mouse_down("left", (_e, cx) => { if (this.fh.is_focused() || focused()?.pane !== this.pane) this.takeKeyboard(); this.claimPane(); if (this.menu) { this.menu = null; cx.notify(); } })
       // Where the pointer is, in this view's px: context menus open there.
       .on_mouse_move((e) => { const z = Number(settings().zoom) || 1; this.pointer = { x: e.local_position.x / z, y: e.local_position.y / z }; })
       // A new width refits pictures in retained entries: the timer redraws them all once.
-      .on_size_change((size, cx) => { if (this.size?.width !== size.width) this.themeKey = null; this.size = size; this.sendSize(); cx.notify(); })
+      .on_size_change((size, cx) => { if (this.size?.width !== size.width) { this.themeKey = null; this.heights.clear(); } this.size = size; this.sendSize(); cx.notify(); })
       // Files dropped from outside go to omp as their paths, pasted as a terminal does
       // (omp attaches an image path it is given).
       .on_drop((e, cx) => {
         if (this.phase !== "live" || !e.paths?.length) return;
         const quote = (p) => (/[\s'"\\]/.test(p) ? `'${p.replace(/'/g, "'\\''")}'` : p);
         this.send({ t: "in", data: pasteBytes(e.paths.map(quote).join(" ")) });
-        this.fh.focus();
+        this.takeKeyboard();
         cx.stop_propagation();
       });
     for (const [, action, bytes] of TAB_KEYS) {
       root = root.on_action(action, (_e, cx) => { if (this.phase === "live") this.send({ t: "in", data: bytes }); cx.stop_propagation(); });
+    }
+    for (const [, action, , bytes] of COMPOSER_KEYS) {
+      if (action === "omp_native_tab" || action === "omp_native_backtab") continue; // above
+      root = root.on_action(action, (_e, cx) => {
+        cx.stop_propagation();
+        if (this.phase !== "live") return;
+        if (bytes == null) return void this.pageTranscript(action === "omp_native_pageup", cx);
+        // Esc in omp's kitty mode is CSI 27 u, as the key handler sends it.
+        this.send({ t: "in", data: action === "omp_native_escape" ? keyBytes({ key: "escape", modifiers: {} }, this.kitty) : bytes });
+        // Enter sends the draft (unless it picks a completion): typing on starts the next one.
+        if (action === "omp_native_enter" && !this.completionOpen()) this.composer?.clearForSend();
+      });
     }
     const sf = this.active();
     if (!sf || this.phase !== "live" && this.phase !== "exited" || sf.doc.root.c.length === 0) {
@@ -1130,28 +1285,80 @@ export default class OmpNative extends View {
     // entries) arrives as an empty column: drawn, each would add one more 20 px gap.
     const empty = (c) => (c.k === "col" || c.k === "row") && !c.c.some((k) => !k.p.hidden);
     const items = (main?.c ?? []).filter((c) => !c.p.hidden && c.k !== "toast" && !empty(c));
-    const from = Math.max(0, items.length - this.windowSize);
-    const shown = items.slice(from);
-    const center = (el, key) => h_flex().id(key).w_full().justify_center().px(16).child(v_flex().w_full().max_w(COLUMN).min_w(0).child(el));
     const screen = sf.mode === "screen";
-    const rows = [];
-    if (from > 0) {
-      rows.push(center(div().id("earlier").self_center().px(12).py(4).rounded(12).text_size(12).text_color(t.muted).cursor_pointer()
-        .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.windowSize += WINDOW; this.follow = false; cx.notify(); })
-        .child(`Show ${Math.min(WINDOW, from)} earlier`), "row-earlier"));
-    }
-    for (const c of shown) {
+    const pad = screen ? 12 : 24;
+    const zoom = Number(settings().zoom) || 1;
+    const center = (el, key) => h_flex().id(key).w_full().justify_center().px(16).child(v_flex().w_full().max_w(COLUMN).min_w(0).child(el));
+    // Each entry sits in a wrapper that reports its height (its 20 px gap below included), so
+    // the entries not drawn can be stood in for by spacers of their height. A text view lays
+    // its text out a frame after it is mounted: a just-mounted entry first reports a fraction
+    // of its height, which would shrink its spacer and shift the view; that is ignored.
+    const now = Date.now();
+    const drawn = new Set();
+    const wrap = (c) => {
       const e = this.entries.get(c.id);
-      rows.push(e ? e.entity : center(R.node(c), `row-${c.id}`));
-    }
-    rows.push(div().id("row-end").h(screen ? 12 : 20));
-    this.rowCount = rows.length;
-    const mainEl = v_flex().id("main").flex_1().min_h(0).w_full().gap(20).pt(screen ? 12 : 24).overflow_y_scroll().track_scroll(this.mainScroll)
+      if (!this.drawn?.has(c.id)) this.mountedAt.set(c.id, now);
+      drawn.add(c.id);
+      return div().id(`w-${c.id}`).w_full().pb(20).flex_none()
+        .on_size_change((s) => {
+          const h = s.height / zoom;
+          const old = this.heights.get(c.id);
+          if (old != null && h < old && Date.now() - (this.mountedAt.get(c.id) ?? 0) < 400) return;
+          this.heights.set(c.id, h);
+        })
+        .child(e ? e.entity : center(R.node(c), `row-${c.id}`));
+    };
+    const ids = items.map((c) => c.id);
+    const scroll = this.mainScroll;
+    const viewport = scroll.viewport_size().height || (this.size?.height ?? 800 * zoom) / zoom;
+    // Following the newest end: the entries there, held at the end every frame (until the
+    // wheel scrolls up or a page key moves). A page step: its entry, until the scroll lands.
+    const offset = scroll.offset().y;
+    const page = this.pageScroll && Date.now() < this.pageScroll.until && Math.abs(offset - this.pageScroll.off) < 1 ? this.pageScroll : null;
+    if (!page) this.pageScroll = null;
+    // While the wheel turns, draw far ahead in its direction (2.5 viewports), so entries are
+    // laid out before they scroll in rather than as they do.
+    const wheel = this.wheel && Date.now() - this.wheel.at < 400 ? this.wheel.dir : 0;
+    const ahead = Math.max(MARGIN, viewport * 2.5);
+    // Last frame's span, if those indices still hold the same entries (one was added or went).
+    const last = this.range;
+    const keep = last && ids[last.from] === last.fromId && ids[last.to - 1] === last.toId ? last : null;
+    const w = windowOf(heightsOf(ids, this.heights), {
+      offset, viewport, pad, follow: this.follow, anchor: page?.at ?? null, keep,
+      above: wheel < 0 ? ahead : wheel > 0 ? MARGIN / 2 : MARGIN,
+      below: wheel > 0 ? ahead : wheel < 0 ? MARGIN / 2 : MARGIN,
+    });
+    w.fromId = ids[w.from];
+    w.toId = ids[w.to - 1];
+    if (this.perf && (w.from !== last?.from || w.to !== last?.to)) this.perf.spans++;
+    this.range = w;
+    this.layout = { ids, viewport, pad };
+    const rows = [div().id("row-top").flex_none().h(w.top)];
+    for (let i = w.from; i < w.to; i++) rows.push(wrap(items[i]));
+    rows.push(div().id("row-bottom").flex_none().h(w.bottom));
+    // Below the last entry: room for omp's status rows, which float there (see hudEl), so the
+    // newest text is never under them and the end doesn't move when they come and go.
+    rows.push(div().id("row-end").flex_none().h(screen ? 12 : 44));
+    this.rowCount = w.to - w.from;
+    const mainEl = v_flex().id("main").flex_1().min_h(0).w_full().pt(pad).overflow_y_scroll().track_scroll(scroll)
+      .on_scroll_wheel((e, cx) => {
+        const dir = e.delta.y > 0 ? -1 : e.delta.y < 0 ? 1 : 0;
+        if (dir < 0) this.follow = false;
+        if (dir) this.wheel = { dir, at: Date.now() };
+        cx.notify();
+      })
       .children(rows);
-    if (this.follow) {
-      this.mainScroll.scroll_to_item(rows.length - 1);
-      this.follow = false;
-    }
+    if (this.follow) scroll.scroll_to_item(rows.length - 1);
+    else if (page) scroll.scroll_to_item(1 + page.at - w.from);
+    // Entries never drawn yet are measured a few at a time out of sight (below the
+    // transcript, clipped), nearest first, so scrolling up to them doesn't shift the view.
+    const unmeasured = [];
+    for (let i = w.from - 1; i >= 0 && unmeasured.length < MEASURE; i--) if (!this.heights.has(ids[i])) unmeasured.push(items[i]);
+    for (let i = w.to; i < items.length && unmeasured.length < MEASURE; i++) if (!this.heights.has(ids[i])) unmeasured.push(items[i]);
+    this.measuring = unmeasured.length > 0;
+    // Mounted this frame: the entries drawn and those being measured (wrap marks them).
+    const measureEls = unmeasured.map(wrap);
+    this.drawn = drawn;
     // Overlays: caret-anchored ones (completions) sit on the composer; sheets and
     // dialogs float over everything.
     const floating = [];
@@ -1167,16 +1374,33 @@ export default class OmpNative extends View {
       if (c.k === "overlay" && c.p.anchor && typeof c.p.anchor === "object" && c.p.anchor.caret) docked.push(c);
       else floating.push(c);
     }
-    const dockKids = (dock?.c ?? []).filter((c) => !c.p.hidden);
+    // omp's status rows above the composer (the working line, the HUD pills) come and go with
+    // every turn: in the dock they changed its height, and the transcript above jumped by it.
+    // They float over the transcript's bottom margin instead; empty slots take no room.
+    const filled = (c) => !c.p.hidden && ((c.k !== "col" && c.k !== "row") || c.c.some(filled));
+    const hudKids = (dock?.c ?? []).filter((c) => filled(c) && String(c.p.role ?? "").startsWith("omp.hud"));
+    const dockKids = (dock?.c ?? []).filter((c) => filled(c) && !hudKids.includes(c));
     const dockEl = dockKids.length || docked.length
       ? h_flex().id("dock").w_full().justify_center().px(16).pb(10).pt(8)
+        .on_size_change((s) => {
+          const h = Math.round(s.height / zoom);
+          if (this.perf && h !== this.dockH) this.perf.dock.push(`${h}[${dockKids.map((c) => c.p.role ?? c.k).join(",")}]`);
+          this.dockH = h;
+        })
         .child(v_flex().w_full().max_w(DOCK_W).min_w(0).gap(6)
           .children(docked.map((c) => div().w_full().max_h(320).child(R.node(c))))
           .children(dockKids.map((c) => R.node(c))))
       : null;
-    // Toasts float at the bottom of the transcript, just above the composer however tall it is.
-    const transcript = v_flex().relative().flex_1().min_h(0).min_w(0).child(mainEl)
-      .when(toasts.length > 0, (el) => el.child(div().id("toasts").absolute().left(0).right(0).bottom(12).flex().justify_center()
+    // Toasts float at the bottom of the transcript, just above the composer however tall it
+    // is, and above omp's status rows when those show.
+    const hudEl = hudKids.length
+      ? h_flex().id("hud").absolute().left(0).right(0).bottom(4).justify_center().px(16)
+        .child(v_flex().w_full().max_w(DOCK_W).min_w(0).gap(4).children(hudKids.map((c) => R.node(c))))
+      : null;
+    const transcript = v_flex().relative().flex_1().min_h(0).min_w(0).overflow_hidden().child(mainEl)
+      .when(measureEls.length > 0, (el) => el.child(div().id("measure").absolute().left(0).right(0).top("100%").children(measureEls)))
+      .when(!!hudEl, (el) => el.child(hudEl))
+      .when(toasts.length > 0, (el) => el.child(div().id("toasts").absolute().left(0).right(0).bottom(hudEl ? 40 : 12).flex().justify_center()
         .child(v_flex().gap(6).items_center().children(toasts.map((c) => R.node(c))))));
     let session = v_flex().flex_1().min_w(0).h_full().child(transcript);
     if (doc.suspended && !this.ptWindow) session = session.child(this.suspendedEl(t));

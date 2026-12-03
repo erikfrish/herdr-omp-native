@@ -40,14 +40,15 @@ interactive shell's PATH. [RECIPE.md](RECIPE.md) describes it for an agent to re
 - **A session for a given folder:**
   `herdr-app do tab.new --name omp --mod omp-native --props '{"id":"work1","cwd":"/path"}'`
   (`"args": [...]` in props adds omp arguments).
+- **Composer:** a real text field: type, select with the mouse, double-click a word, Ctrl+A,
+  Ctrl+Z, cut, copy and paste as anywhere else; omp still completes, recalls and sends.
 - **Keys:** Enter sends, Shift+Enter is a new line, Esc stops, Alt+P models, Tab
-  completes, Shift+Tab the thinking level, `/` commands, Ctrl+V pastes an image or text
-  (Ctrl+Shift+V text only), Ctrl+A selects the composer's text, Ctrl+C copies a selection,
-  Ctrl+Z undoes in the composer, Ctrl+G edits the prompt in `$EDITOR`. Ctrl and Alt chords work on Cyrillic
-  layouts too.
-- **Mouse:** click in the composer to place the caret, drag to select, double-click a word;
-  right-click a turn for its menu; drag an ask card right, left or up to answer it; drop
-  files to paste their paths.
+  completes, Shift+Tab the thinking level, `/` commands, Up recalls the last message (with
+  an empty composer), Ctrl+V pastes an image or text (Ctrl+Shift+V text only), Ctrl+C
+  copies a selection or stops omp, Ctrl+G edits the prompt in `$EDITOR`. Ctrl and Alt
+  chords work on Cyrillic layouts too.
+- **Mouse:** right-click a turn for its menu; drag an ask card right, left or up to answer
+  it; drop files to paste their paths.
 - **Agents list:** each session is an agent in Herdr's list with its status, and the
   `omp.ctx` / `omp.model` labels on its terminal give its context fill and model.
 - `omp-native.focus` and `omp-native.restart` are mod commands you can bind in
@@ -80,7 +81,6 @@ No network access of its own; omp does what omp does.
 - Tern-only parts of omp: the browser tool's picture-in-picture block and Tern plugin
   blocks (omp's browser opens its own window with `browser.headless: false`), program
   stylesheets.
-- IME composition (CJK input): Herdr gives mods no input-method handler.
 
 ## Development
 

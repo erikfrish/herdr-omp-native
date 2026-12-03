@@ -831,6 +831,8 @@ export class Renderer {
   }
 
   editor(n, single) {
+    const native = single ? null : this.e.nativeEditor?.(n);
+    if (native) return native;
     const t = this.t;
     const p = n.p;
     const text = String(p.text ?? "");
