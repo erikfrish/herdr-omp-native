@@ -42,8 +42,8 @@ interactive shell's PATH. [RECIPE.md](RECIPE.md) describes it for an agent to re
   (`"args": [...]` in props adds omp arguments).
 - **Keys:** Enter sends, Shift+Enter is a new line, Esc stops, Alt+P models, Tab
   completes, Shift+Tab the thinking level, `/` commands, Ctrl+V pastes an image or text
-  (Ctrl+Shift+V text only), Ctrl+C copies a transcript selection, Ctrl+Z undoes in the
-  composer, Ctrl+G edits the prompt in `$EDITOR`. Ctrl and Alt chords work on Cyrillic
+  (Ctrl+Shift+V text only), Ctrl+A selects the composer's text, Ctrl+C copies a selection,
+  Ctrl+Z undoes in the composer, Ctrl+G edits the prompt in `$EDITOR`. Ctrl and Alt chords work on Cyrillic
   layouts too.
 - **Mouse:** click in the composer to place the caret, drag to select, double-click a word;
   right-click a turn for its menu; drag an ask card right, left or up to answer it; drop
@@ -90,8 +90,10 @@ and prints its document. `scripts/fakes/` are stand-ins for omp that draw one th
 (an agent hub picker, `FAKE_LAYOUT=tree|timeline`; sub-agent cards; pictures without
 sizes); `scripts/visual.sh` runs them in a lab window and compares each capture with a
 baseline in `.visual/` (`--update` writes them). `scripts/measure.ts <state.json> [seconds]`
-reports a running host's snapshot size and the frames that follow; the mod command
-`omp-native.perf` logs render timings to `data/omp-native/perf-<id>.log`. `scripts/xlab` and
+reports a running host's snapshot size and the frames that follow; the palette's
+**omp (native): FPS monitor on/off** draws a frame-time HUD in the view, and
+**render timing log on/off** logs render, key-echo and draw times to
+`data/omp-native/perf-<id>.log`. `scripts/xlab` and
 `scripts/xin` drive a Herdr window on a hidden Xwayland with real input (the lab is
 `HERDR_LAB`, default `~/herdr-lab`, with an `env.sh` setting its HOME and runtime dir).
 

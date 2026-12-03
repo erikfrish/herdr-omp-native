@@ -14,7 +14,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, terminals, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
 import net from "net";
-import { show_fps_monitor, hide_fps_monitor, fps_monitor_visible } from "gpui-fps";
+import { fps_monitor } from "gpui-fps";
 import { TspDoc, plain } from "./doc.js";
 import { chordKey, keyBytes, pasteBytes } from "./keys.js";
 import { parseAnsi } from "./ansi.js";
@@ -42,8 +42,10 @@ let TOOLS = null;
 /** The Tab chords go into Herdr's keymap once, not once per copy. */
 let KEYS_BOUND = false;
 const LOGO = `mods/${MOD}/logo.svg`;
-/** Top-level transcript entries drawn at once; older ones behind "Show earlier". */
-const WINDOW = 160;
+/** Top-level transcript entries drawn at once; older ones behind "Show earlier". GPUI lays
+ *  out every drawn entry on each frame, keystrokes included: 162 entries measured 110 ms a
+ *  frame (5–9 fps while typing), so the window is kept short. */
+const WINDOW = 30;
 /** Tern's reader measure, and the composer's (measure − 144). */
 const COLUMN = 880;
 const DOCK_W = 736;
@@ -52,6 +54,11 @@ const TAB_KEYS = [["tab", "omp_native_tab", "\t"], ["shift-tab", "omp_native_bac
 
 const home_ = () => appHome().replace(/\/+$/, "");
 const dataDir = () => `${home_()}/data/${MOD}`;
+
+/** Counters of the `perf` command's log (render timing, key echo and draw latency). */
+function newPerf() {
+  return { renders: 0, renderMs: 0, entries: 0, entryMs: 0, since: Date.now(), keyAt: 0, notifiedAt: 0, echo: [], draw: [] };
+}
 
 /** `title`: a resumed session's title, the tab's name until omp sends one (it doesn't on resume). */
 function openSession(cwd, resume, title = null) {
@@ -178,10 +185,16 @@ export default class OmpNative extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
-        if (c === "focus") this.fh.focus();
-        else if (c === "perf") this.perf = this.perf ? null : { renders: 0, renderMs: 0, entries: 0, entryMs: 0, since: Date.now() };
-        else if (c === "fps") fps_monitor_visible() ? hide_fps_monitor() : show_fps_monitor({ anchor: "top_right" });
-        else if (c === "restart" && this.phase !== "live" && this.phase !== "connecting" && this.phase !== "starting") this.restart(cx);
+        try {
+          if (c === "focus") this.fh.focus();
+          else if (c === "perf") this.perf = this.perf ? null : newPerf();
+          // Herdr's window has no ShellRoot, so the window-wide HUD is refused: the view
+          // draws the monitor in its own corner instead.
+          else if (c === "fps") this.fps = !this.fps;
+          else if (c === "restart" && this.phase !== "live" && this.phase !== "connecting" && this.phase !== "starting") this.restart(cx);
+        } catch (e) {
+          console.warn(`omp-native: command ${c}:`, String(e?.message ?? e));
+        }
         cx.notify();
       }
     });
@@ -209,10 +222,15 @@ export default class OmpNative extends View {
       if (this.perf && Date.now() - this.perf.since > 3000) {
         const p = this.perf;
         const sec = (Date.now() - p.since) / 1000;
-        const line = `${new Date().toISOString().slice(11, 19)} renders/s ${(p.renders / sec).toFixed(1)} avg ${(p.renderMs / Math.max(1, p.renders)).toFixed(1)}ms entries/s ${(p.entries / sec).toFixed(1)} avg ${(p.entryMs / Math.max(1, p.entries)).toFixed(1)}ms`;
+        const avg = (xs) => (xs.length ? (xs.reduce((s, x) => s + x, 0) / xs.length).toFixed(0) : "-");
+        const max = (xs) => (xs.length ? Math.max(...xs).toFixed(0) : "-");
+        // echo: a key sent → omp's frame for it read and applied; draw: that frame → the render
+        // it asked for (GPUI busy with the window in between); rows: transcript rows drawn.
+        const line = `${new Date().toISOString().slice(11, 19)} renders/s ${(p.renders / sec).toFixed(1)} avg ${(p.renderMs / Math.max(1, p.renders)).toFixed(1)}ms entries/s ${(p.entries / sec).toFixed(1)} avg ${(p.entryMs / Math.max(1, p.entries)).toFixed(1)}ms`
+          + ` | keys ${p.echo.length} echo avg ${avg(p.echo)} max ${max(p.echo)}ms draw avg ${avg(p.draw)} max ${max(p.draw)}ms | rows ${this.rowCount ?? 0}`;
         this.perfLog = [...(this.perfLog ?? []).slice(-40), line];
         writeTextFile(`${dataDir()}/perf-${this.id}.log`, this.perfLog.join("\n"), this.perfText ?? null).then(() => { this.perfText = this.perfLog.join("\n"); }).catch(() => { this.perfText = undefined; });
-        this.perf = { renders: 0, renderMs: 0, entries: 0, entryMs: 0, since: Date.now() };
+        this.perf = newPerf();
       }
       for (const [id, e] of this.entries) if (all || e.ticking) e.entity.set_props({ key: `${this.id}:${id}`, rev: e.rev, tick: this.entryTick });
     });
@@ -346,8 +364,15 @@ export default class OmpNative extends View {
         if (atEnd) {
           this.follow = true;
           this.pageAt = null;
+          // Back at the newest: entries opened with "Show earlier" stop costing frames.
+          this.windowSize = WINDOW;
         }
         this.syncEntries(cx);
+        if (this.perf?.keyAt) {
+          this.perf.echo.push(Date.now() - this.perf.keyAt);
+          this.perf.keyAt = 0;
+          this.perf.notifiedAt = Date.now();
+        }
         cx.notify();
       }
       if (stale()) return sock.close();
@@ -822,6 +847,20 @@ export default class OmpNative extends View {
     const m = e.modifiers ?? {};
     const key = chordKey(e);
     if (this.edSel && this.editSelectionKey(e, cx)) return;
+    // Ctrl+A in omp's editor selects all its text, as in a GUI text field (in omp's terminal
+    // UI it is line start; Home does that here). Typing, deletion, cut and copy then act on it.
+    if (m.control && !m.alt && !m.shift && key === "a") {
+      const sf = this.active();
+      const id = sf?.doc.focus;
+      const node = id ? sf.doc.get(id) : null;
+      const len = String(node?.p.text ?? "").length;
+      if (node && ["editor", "input"].includes(node.k) && len > 0) {
+        this.edSel = { id, from: 0, to: len, len };
+        cx.stop_propagation();
+        cx.notify();
+        return;
+      }
+    }
     // With text selected in the transcript, ctrl+c (and ctrl+shift+c) copies it, as in a GUI.
     if (m.control && !m.alt && key === "c" && this.liveSelection()) {
       cx.write_to_clipboard(this.selection.text);
@@ -855,6 +894,7 @@ export default class OmpNative extends View {
     const bytes = keyBytes(e, this.kitty);
     if (bytes == null) return;
     this.send({ t: "in", data: bytes });
+    if (this.perf && !this.perf.keyAt) this.perf.keyAt = Date.now();
     cx.stop_propagation();
   }
 
@@ -1031,6 +1071,10 @@ export default class OmpNative extends View {
   render(cx) {
     if (!this.perf) return this.render_(cx);
     const t0 = Date.now();
+    if (this.perf.notifiedAt) {
+      this.perf.draw.push(t0 - this.perf.notifiedAt);
+      this.perf.notifiedAt = 0;
+    }
     const el = this.render_(cx);
     this.perf.renders++;
     this.perf.renderMs += Date.now() - t0;
@@ -1144,6 +1188,7 @@ export default class OmpNative extends View {
     for (const c of floating) el = el.child(this.floating(R, c, t));
     if (this.menu && this.menu.sf === sf.id) el = el.child(this.menuEl(sf, t));
     if (this.phase === "exited") el = el.child(this.exitBar(t));
+    if (this.fps) el = el.child(fps_monitor());
     this.ticking = env.ticking;
     return el;
   }

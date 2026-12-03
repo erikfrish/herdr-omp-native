@@ -4,5 +4,9 @@
   "version": "0.2.0",
   "focusable": true,
   "overlay": { "kind": "popup", "width": 1, "height": 1, "frame": "none" },
-  "palette": [{ "title": "omp (native): new session", "command": "mod.open", "args": { "name": "omp-native" }, "words": "omp agent chat native tern session" }]
+  "palette": [
+    { "title": "omp (native): new session", "command": "mod.open", "args": { "name": "omp-native" }, "words": "omp agent chat native tern session" },
+    { "title": "omp (native): FPS monitor on/off", "command": "omp-native.fps", "words": "omp native fps frame lag performance" },
+    { "title": "omp (native): render timing log on/off", "command": "omp-native.perf", "words": "omp native perf timing lag performance" }
+  ]
 }

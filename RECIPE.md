@@ -12,7 +12,7 @@ list with its status, and keeps running when Herdr quits.
 
 One pane, the session view, on the theme's `background`, UI text 13 px, prose 14 px:
 
-- **Transcript** (scrolls; the newest 160 top-level entries, older ones behind a
+- **Transcript** (scrolls; the newest 30 top-level entries, older ones behind a
   "Show N earlier" pill): a centered column 880 px wide at most, 16 px side padding.
   - Your turns: right-aligned bubbles, max 540 px, radius 18 with a 6 px bottom-right
     corner, a neutral fill (`line2`: the foreground mixed into the background), padding 16×10.
