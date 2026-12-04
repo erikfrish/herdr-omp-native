@@ -23,7 +23,7 @@ import { isDark } from "./palette.js";
 import { MOD, resolvePane, strayHosts, liveMap } from "./panes.js";
 import { drawPicker, drawPrefs } from "./sheets.js";
 import { Lines } from "./lines.js";
-import { MARGIN, MEASURE, heightsOf, pageTarget, windowOf } from "./virtual.js";
+import { MARGIN, MEASURE, MOUNT_AHEAD, guessOf, heightsOf, pageTarget, windowOf } from "./virtual.js";
 import { cleanTitle, sessionDirs } from "./sessions.js";
 import { Composer } from "./composer.js";
 
@@ -1121,7 +1121,7 @@ export default class OmpNative extends View {
     const lay = this.layout;
     if (!lay?.ids.length) return true;
     const scroll = this.mainScroll;
-    const at = pageTarget(heightsOf(lay.ids, this.heights), { offset: scroll.offset().y, viewport: lay.viewport, pad: lay.pad, up });
+    const at = pageTarget(heightsOf(lay.ids, this.heights, this.guessH ?? undefined), { offset: scroll.offset().y, viewport: lay.viewport, pad: lay.pad, up });
     if (at == null) this.follow = true;
     else {
       this.follow = false;
@@ -1345,7 +1345,12 @@ export default class OmpNative extends View {
     // Last frame's span, if those indices still hold the same entries (one was added or went).
     const last = this.range;
     const keep = last && ids[last.from] === last.fromId && ids[last.to - 1] === last.toId ? last : null;
-    const w = windowOf(heightsOf(ids, this.heights), {
+    // The height taken for entries not measured yet. Scrolled up, it stays as it was: an
+    // average moving with each measurement resized every unmeasured spacer above the view,
+    // and the transcript under a fixed offset jumped (and remounted what came on screen).
+    if (this.follow || this.guessH == null) this.guessH = guessOf(ids, this.heights);
+    const hs = heightsOf(ids, this.heights, this.guessH);
+    const w = windowOf(hs, {
       offset, viewport, pad, follow: this.follow, anchor: page?.at ?? null, keep,
       above: wheel < 0 ? ahead : wheel > 0 ? MARGIN / 2 : MARGIN,
       below: wheel > 0 ? ahead : wheel < 0 ? MARGIN / 2 : MARGIN,
@@ -1364,7 +1369,28 @@ export default class OmpNative extends View {
     // scrolls it and it takes over from there, with no frame elsewhere.
     const follow = this.follow;
     const rows = follow ? [] : [div().id("row-top").flex_none().h(w.top)];
-    for (let i = w.from; i < w.to; i++) rows.push(wrap(items[i]));
+    // Entries mounted this frame cost their whole layout (markdown, text shaping) at once: a
+    // fast wheel turn into a stretch not drawn before mounted 2.5 viewports of them in one
+    // frame and stalled for 200-350 ms. On screen they mount at once; beyond it, at most
+    // MOUNT_AHEAD new ones a frame, nearest first, the rest stood in for by spacers of their
+    // height (the layout is the same) and mounted on the next frames.
+    let held = null;
+    if (!follow) {
+      const fresh = [];
+      let y = pad + w.top;
+      for (let i = w.from; i < w.to; i++) {
+        const top = y;
+        y += hs[i];
+        if (this.drawn?.has(ids[i]) || (y > offset && top < offset + viewport)) continue;
+        fresh.push([i, top > offset ? top - offset - viewport : offset - y]);
+      }
+      if (fresh.length > MOUNT_AHEAD) {
+        fresh.sort((a, b) => a[1] - b[1]);
+        held = new Set(fresh.slice(MOUNT_AHEAD).map(([i]) => i));
+      }
+      for (let i = w.from; i < w.to; i++) rows.push(held?.has(i) ? div().id(`sp-${ids[i]}`).flex_none().h(hs[i]) : wrap(items[i]));
+    } else for (let i = w.from; i < w.to; i++) rows.push(wrap(items[i]));
+    if (held) cx.spawn(async (cx) => { await cx.sleep(16); cx.notify(); });
     if (!follow) rows.push(div().id("row-bottom").flex_none().h(w.bottom));
     // Below the last entry: room for omp's status rows, which float there (see hudEl), so the
     // newest text is never under them and the end doesn't move when they come and go.
@@ -1377,7 +1403,7 @@ export default class OmpNative extends View {
       if (dir) this.wheel = { dir, at: Date.now() };
       cx.notify();
     };
-    const total = follow ? w.top + heightsOf(ids, this.heights).slice(w.from).reduce((s, h) => s + h, 0) : 0;
+    const total = follow ? w.top + hs.slice(w.from).reduce((s, h) => s + h, 0) : 0;
     const scroller = v_flex().id("main").absolute().top(0).left(0).right(0).bottom(0).pt(pad).overflow_y_scroll().track_scroll(scroll)
       .on_scroll_wheel(onWheel)
       .children(follow ? [div().id("row-top").flex_none().h(total), endRow()] : rows);
@@ -1389,11 +1415,15 @@ export default class OmpNative extends View {
     if (follow) scroll.scroll_to_item(1);
     else if (page) scroll.scroll_to_item(1 + page.at - w.from);
     // Entries never drawn yet are measured a few at a time out of sight (below the
-    // transcript, clipped), nearest first, so scrolling up to them doesn't shift the view.
+    // transcript, clipped), nearest first, so scrolling to them doesn't shift the view. Not
+    // while the wheel or a page key is moving it (each measurement frame cost a layout and the
+    // wheel stalled), and above the view only while following the end, where a height
+    // changing above moves nothing on screen.
     const unmeasured = [];
-    for (let i = w.from - 1; i >= 0 && unmeasured.length < MEASURE; i--) if (!this.heights.has(ids[i])) unmeasured.push(items[i]);
-    for (let i = w.to; i < items.length && unmeasured.length < MEASURE; i++) if (!this.heights.has(ids[i])) unmeasured.push(items[i]);
-    this.measuring = unmeasured.length > 0;
+    const settled = !wheel && !page;
+    if (settled && follow) for (let i = w.from - 1; i >= 0 && unmeasured.length < MEASURE; i--) if (!this.heights.has(ids[i])) unmeasured.push(items[i]);
+    if (settled) for (let i = w.to; i < items.length && unmeasured.length < MEASURE; i++) if (!this.heights.has(ids[i])) unmeasured.push(items[i]);
+    this.measuring = unmeasured.length > 0 || (!settled && this.heights.size < ids.length);
     // Mounted this frame: the entries drawn and those being measured (wrap marks them).
     const measureEls = unmeasured.map(wrap);
     this.drawn = drawn;

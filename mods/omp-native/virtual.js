@@ -9,6 +9,9 @@ export const MARGIN = 600;
 /** Entries measured out of sight per redraw (twice a second while any are left). */
 export const MEASURE = 4;
 
+/** Entries beyond the viewport mounted per frame while scrolling (each costs its layout). */
+export const MOUNT_AHEAD = 3;
+
 /**
  * The entries to draw for a scroll position. `heights`: each entry's height in px (measured,
  * or an estimate), in order; `offset`/`viewport`: the scroll area's position and visible
@@ -71,9 +74,9 @@ export function windowOf(heights, { offset = 0, viewport = 0, pad = 0, follow = 
   return { from, to, top, bottom, lo, hi };
 }
 
-/** Heights in px for `ids`: measured ones as they are, the rest the measured average
- *  (or `fallback` before anything is measured). */
-export function heightsOf(ids, measured, fallback = 160) {
+/** The height an entry not measured yet is taken to have: the measured average (or
+ *  `fallback` before anything is measured). */
+export function guessOf(ids, measured, fallback = 160) {
   let sum = 0;
   let count = 0;
   for (const id of ids) {
@@ -83,7 +86,11 @@ export function heightsOf(ids, measured, fallback = 160) {
       count++;
     }
   }
-  const guess = count ? sum / count : fallback;
+  return count ? sum / count : fallback;
+}
+
+/** Heights in px for `ids`: measured ones as they are, the rest `guess`. */
+export function heightsOf(ids, measured, guess = guessOf(ids, measured)) {
   return ids.map((id) => measured.get(id) ?? guess);
 }
 
