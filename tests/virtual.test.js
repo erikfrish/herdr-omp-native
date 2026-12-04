@@ -61,12 +61,19 @@ test("last frame's span is kept while it covers, so a settling height doesn't mo
   expect(c.from).toBeLessThan(a.from);
 });
 
-test("page keys move about a viewport: up to the entry a page above, down to one a page below", () => {
-  // Viewport 1000 at 5000: up targets 5000 − 850 → the entry starting at 4100; down the one
-  // ending past 5000 + 1000 + 850.
-  expect(pageTarget(hs, { offset: 5000, viewport: 1000, up: true })).toBe(41);
-  expect(pageTarget(hs, { offset: 5000, viewport: 1000, up: false })).toBe(68);
-  expect(pageTarget(hs, { offset: 200, viewport: 1000, up: true })).toBe(0);
-  // A page down that reaches the newest entry goes back to following the end.
+test("page keys move 85% of the viewport, to an offset, with the entry there", () => {
+  // Viewport 1000 at 5000 (100 px entries): up to 4150, in entry 41; down to 5850, entry 58.
+  expect(pageTarget(hs, { offset: 5000, viewport: 1000, up: true })).toEqual({ y: 4150, at: 41 });
+  expect(pageTarget(hs, { offset: 5000, viewport: 1000, up: false })).toEqual({ y: 5850, at: 58 });
+  expect(pageTarget(hs, { offset: 200, viewport: 1000, up: true })).toEqual({ y: 0, at: 0 });
+  // A page down that reaches the newest end goes back to following it.
   expect(pageTarget(hs, { offset: 8500, viewport: 1000, up: false })).toBe(null);
+});
+
+test("page down moves through an entry taller than the view", () => {
+  // One 5000 px entry between two short ones: each page lands inside it, further down.
+  const tall = [100, 5000, 100];
+  const a = pageTarget(tall, { offset: 0, viewport: 1000, up: false });
+  const b = pageTarget(tall, { offset: a.y, viewport: 1000, up: false });
+  expect([a, b]).toEqual([{ y: 850, at: 1 }, { y: 1700, at: 1 }]);
 });

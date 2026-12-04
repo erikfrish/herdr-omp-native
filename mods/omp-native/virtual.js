@@ -94,29 +94,25 @@ export function heightsOf(ids, measured, guess = guessOf(ids, measured)) {
   return ids.map((id) => measured.get(id) ?? guess);
 }
 
-/** The entry a page key scrolls to, from a scroll position: up, the one starting a page
- *  (85% of the viewport) above the top; down, the one reaching a page below the bottom.
- *  Scrolled to with the least movement, it lands at the top (up) or the bottom (down).
+/** Where a page key scrolls, from a scroll position: 85% of the viewport up or down, as an
+ *  offset `y`, with `at` the entry there (it must be drawn). Pixel-exact, so an entry taller
+ *  than the view pages through, not stuck on it. `tail`: room below the last entry.
  *  `null`: past the newest, back to following the end. */
-export function pageTarget(heights, { offset = 0, viewport = 0, pad = 0, up }) {
+export function pageTarget(heights, { offset = 0, viewport = 0, pad = 0, tail = 0, up }) {
   const n = heights.length;
   if (!n) return null;
   const step = viewport * 0.85;
-  let y = pad;
-  if (up) {
-    const target = offset - step;
-    let at = 0;
-    for (let i = 0; i < n; i++) {
-      if (y > target) break;
-      at = i;
-      y += heights[i];
-    }
-    return at;
-  }
-  const target = offset + viewport + step;
+  let total = pad;
+  for (const h of heights) total += h;
+  const max = Math.max(0, total + tail - viewport);
+  const y = up ? Math.max(0, offset - step) : offset + step;
+  if (!up && y >= max - 1) return null;
+  let at = 0;
+  let start = pad;
   for (let i = 0; i < n; i++) {
-    y += heights[i];
-    if (y >= target) return i === n - 1 ? null : i;
+    if (start > y) break;
+    at = i;
+    start += heights[i];
   }
-  return null;
+  return { y: Math.min(y, max), at };
 }

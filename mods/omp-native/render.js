@@ -40,6 +40,14 @@ function wordChunks(w) {
   }
   return out;
 }
+/** A code or output line longer than this (characters) wraps instead of running out of its
+ *  block: about the column's width in the mono face. */
+const WRAP_AT = 96;
+/** A run of text cut where a long line may wrap: at spaces, and every WORD_MAX characters
+ *  of a long word (JSON, a URL, a path). */
+function wrapPieces(text) {
+  return String(text).split(/( +)/).filter(Boolean).flatMap((w) => (w[0] === " " ? [w] : wordChunks(w)));
+}
 
 export class Renderer {
   /**
@@ -508,13 +516,16 @@ export class Renderer {
       }));
   }
 
-  /** One line of code, coloured by token kind. */
+  /** One line of code, coloured by token kind. A long one wraps (see wrapPieces). */
   codeLine(line, lang, path, state, color) {
     const t = this.t;
     const kind = { kw: t.violet, str: t.string, com: t.comment, num: t.number, fn: t.fn, type: t.info };
     if (!line) return div().flex_none().child(" ");
-    return h_flex().flex_none().whitespace_nowrap().text_color(color ?? t.foreground)
-      .children(highlightLine(line, lang, path, state).map((tok, i) => {
+    const wrap = line.length > WRAP_AT;
+    const toks = highlightLine(line, lang, path, state);
+    const parts = wrap ? toks.flatMap((tok) => wrapPieces(tok.t).map((s) => ({ ...tok, t: s }))) : toks;
+    return (wrap ? h_flex().flex_1().min_w(0).flex_wrap() : h_flex().flex_none().whitespace_nowrap()).text_color(color ?? t.foreground)
+      .children(parts.map((tok, i) => {
         let el = div().id(`k${i}`).flex_none().child(tok.t.replace(/ /g, "\u00a0"));
         if (tok.k && kind[tok.k]) el = el.text_color(kind[tok.k]);
         if (tok.k === "com") el = el.italic();
@@ -574,10 +585,14 @@ export class Renderer {
     return this.t[`ansi${c.ansi}`] ?? fallback;
   }
 
-  ansiLines(id, lines, base) {
+  /** Lines of styled runs; `wrap`: a long line wraps (tool output), instead of running out. */
+  ansiLines(id, lines, base, wrap = false) {
     const t = this.t;
     return v_flex().min_w(0).font_family(this.e.mono).text_size(12.5).overflow_x_scroll()
-      .children(lines.map((runs, i) => h_flex().id(`${id}-${i}`).min_w(0).whitespace_nowrap()
+      .children(lines.map((runs0, i) => {
+        const long = wrap && runs0.reduce((n, r) => n + r.text.length, 0) > WRAP_AT;
+        const runs = long ? runs0.flatMap((r) => wrapPieces(r.text).map((text) => ({ ...r, text }))) : runs0;
+        return (long ? h_flex().id(`${id}-${i}`).min_w(0).flex_wrap() : h_flex().id(`${id}-${i}`).min_w(0).whitespace_nowrap())
         .when(runs.length === 0, (el) => el.h(17))
         .children(runs.map((r, j) => {
           const s = r.style;
@@ -596,7 +611,8 @@ export class Renderer {
           if (s.strike) el = el.line_through();
           if (s.href) el = el.cursor_pointer().on_click((_e, cx) => this.e.open(s.href, cx));
           return el;
-        }))));
+        }));
+      }));
   }
 
   k_ansi(n) {
@@ -604,7 +620,7 @@ export class Renderer {
     if (lines.length === 1 && lines[0].length === 0) return div();
     const inTool = this.inTool(n);
     return this.act(n, v_flex().min_w(0).when(!inTool, (el) => el.rounded(6).bg(this.t.raised ?? this.t.surface).px(12).py(8))
-      .child(this.clamp(n, lines, (ls, off) => this.ansiLines(n.id, ls, inTool ? this.t.omp?.toolOutput ?? this.t.muted : undefined), n.p.follow !== false)));
+      .child(this.clamp(n, lines, (ls, off) => this.ansiLines(n.id, ls, inTool ? this.t.omp?.toolOutput ?? this.t.muted : undefined, true), n.p.follow !== false)));
   }
 
   k_rows(n) {

@@ -1117,16 +1117,20 @@ export default class OmpNative extends View {
     let inDock = false;
     for (let p = focus; p; p = p.parent) if (p.id === "dock") inDock = true;
     if (!inDock || (doc.region("layer")?.c ?? []).some((c) => !c.p.hidden)) return false;
-    // A page of the viewport: the entry there is drawn and scrolled to with the least movement.
+    // 85% of the viewport, to an exact offset (an entry taller than the view pages through).
     const lay = this.layout;
     if (!lay?.ids.length) return true;
     const scroll = this.mainScroll;
-    const at = pageTarget(heightsOf(lay.ids, this.heights, this.guessH ?? undefined), { offset: scroll.offset().y, viewport: lay.viewport, pad: lay.pad, up });
-    if (at == null) this.follow = true;
+    const target = pageTarget(heightsOf(lay.ids, this.heights, this.guessH ?? undefined), { offset: scroll.offset().y, viewport: lay.viewport, pad: lay.pad, tail: 44, up });
+    if (target == null) this.follow = true;
     else {
+      // From the end, the scrolling column takes over this frame; the step goes the next one
+      // (revealed in the same frame as the hand-over, the mark was placed by stale bounds and
+      // the first page up went a viewport too far).
+      const wait = this.follow;
       this.follow = false;
       // Held until the scroll has moved (or 600 ms): the target must stay drawn till then.
-      this.pageScroll = { at, off: scroll.offset().y, until: Date.now() + 600 };
+      this.pageScroll = { at: target.at, y: target.y, up, wait, off: scroll.offset().y, until: Date.now() + 600 };
     }
     cx.notify();
     return true;
@@ -1392,9 +1396,31 @@ export default class OmpNative extends View {
     } else for (let i = w.from; i < w.to; i++) rows.push(wrap(items[i]));
     if (held) cx.spawn(async (cx) => { await cx.sleep(16); cx.notify(); });
     if (!follow) rows.push(div().id("row-bottom").flex_none().h(w.bottom));
+    // A page step lands on an exact offset: a 1 px mark there (its top for up, the view's
+    // bottom edge for down), revealed with the least scroll. An entry's own reveal stays put
+    // once any of it shows, so a page down inside an entry taller than the view did nothing.
+    let mark = -1;
+    if (page && !follow && page.wait) {
+      page.wait = false;
+      cx.spawn(async (cx) => { await cx.sleep(16); cx.notify(); });
+    } else if (page && !follow) {
+      mark = rows.length;
+      rows.push(div().id("page-mark").absolute().left(0).w(1).h(1).top(page.up ? page.y : page.y + viewport - 1));
+    }
     // Below the last entry: room for omp's status rows, which float there (see hudEl), so the
     // newest text is never under them and the end doesn't move when they come and go.
     const endRow = () => div().id("row-end").flex_none().h(screen ? 12 : 44);
+    // Leaving the end, the entries move from the end column into the scrolling one and their
+    // text views lay out a frame late, first at a fraction of their height: the content
+    // shrank, its offset was clamped to the new end and the view landed a viewport or two up
+    // (a page key or the wheel's first turn went too far). Room below holds the offset while
+    // they settle.
+    if (this.wasFollow && !follow) this.holdUntil = Date.now() + 200;
+    this.wasFollow = follow;
+    if (!follow && Date.now() < (this.holdUntil ?? 0)) {
+      rows.push(div().id("row-hold").flex_none().h(viewport * 4));
+      cx.spawn(async (cx) => { await cx.sleep(60); cx.notify(); });
+    }
     rows.push(endRow());
     this.rowCount = w.to - w.from;
     const onWheel = (e, cx) => {
@@ -1412,8 +1438,11 @@ export default class OmpNative extends View {
     const mainEl = v_flex().relative().flex_1().min_h(0).w_full().child(scroller)
       .when(follow, (el) => el.child(v_flex().id("main-tail").absolute().top(0).left(0).right(0).bottom(0).overflow_hidden().justify_end()
         .child(v_flex().id("main-end").flex_none().w_full().min_h("100%").pt(pad).children(rows))));
-    if (follow) scroll.scroll_to_item(1);
-    else if (page) scroll.scroll_to_item(1 + page.at - w.from);
+    // The hidden scroller is held at its end only when it isn't there: a request left from the
+    // last frame at the end outlived the hand-over to the scrolling column and moved it to its
+    // second child (an entry), a viewport or two from where a page key or the wheel started.
+    if (follow && offset + viewport < pad + total + (screen ? 12 : 44) - 1) scroll.scroll_to_item(1);
+    else if (mark >= 0) scroll.scroll_to_item(mark);
     // Entries never drawn yet are measured a few at a time out of sight (below the
     // transcript, clipped), nearest first, so scrolling to them doesn't shift the view. Not
     // while the wheel or a page key is moving it (each measurement frame cost a layout and the
