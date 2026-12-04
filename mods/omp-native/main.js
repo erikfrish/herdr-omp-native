@@ -188,6 +188,8 @@ export default class OmpNative extends View {
     this.error = null;
     this.exitCode = null;
     this.folds = new Map();
+    /** Toasts closed here, by id and text (omp keeps one with an action, e.g. Undo, until another replaces it). */
+    this.closedToasts = new Set();
     this.menu = null;
     this.selection = null;
     this.outbox = [];
@@ -243,9 +245,7 @@ export default class OmpNative extends View {
     this.entries = new Map(); // node id → { entity, rev, ticking }
     this.entryTick = 0;
     cx.timer.every(500, (cx) => {
-      // A tab nobody sees does only its housekeeping: its pane, adoption, the sweep.
-      const shown = this.isShown();
-      if (shown && (this.ticking || this.measuring)) cx.notify();
+      if (this.ticking || this.measuring) cx.notify();
       if (!this.pane) this.findPane();
       if (this.adoptLater) {
         this.adoptLater = false;
@@ -253,7 +253,6 @@ export default class OmpNative extends View {
         cx.spawn(async (cx) => this.adoptHost(cx));
       }
       if (++this.sweepTick % 10 === 0) this.sweep();
-      if (!shown) return;
       // A host just added shows beside the view until zoomed: checked every tick (keepZoomed
       // itself asks at most every 3 s, as zooming toggles).
       this.keepZoomed();
@@ -278,8 +277,7 @@ export default class OmpNative extends View {
         writeTextFile(`${dataDir()}/perf-${this.id}.log`, this.perfLog.join("\n"), this.perfText ?? null).then(() => { this.perfText = this.perfLog.join("\n"); }).catch(() => { this.perfText = undefined; });
         this.perf = newPerf();
       }
-      // Running clocks in the entries on screen; a theme switch redraws every entry once.
-      for (const [id, e] of this.entries) if (all || (e.ticking && this.drawn?.has(id))) e.entity.set_props({ key: `${this.id}:${id}`, rev: e.rev, tick: this.entryTick });
+      for (const [id, e] of this.entries) if (all || e.ticking) e.entity.set_props({ key: `${this.id}:${id}`, rev: e.rev, tick: this.entryTick });
     });
     // Herdr focuses the host's terminal when its agent is picked (Agents list, agent.next,
     // a notification): that pane sits under this one and shows raw host output. Hand the
@@ -289,8 +287,8 @@ export default class OmpNative extends View {
       // Scrolled past what was drawn (wheel, a jump): draw the entries there. Scrolled back to
       // the newest end: follow it again.
       const r = this.range;
-      if (r) {
-        if (!this.follow && !this.pageScroll && this.atEnd()) this.follow = true;
+      if (r && !this.follow) {
+        if (this.backAtEnd()) this.follow = true;
         const y = this.mainScroll.offset().y;
         if (y < r.lo || y > r.hi) cx.notify();
       }
@@ -410,7 +408,7 @@ export default class OmpNative extends View {
           throw e;
         }
         if (chunk === null || stale()) break;
-        const atEnd = this.atEnd();
+        const atEnd = this.backAtEnd();
         for (const line of lines.push(chunk)) {
           try {
             this.onMessage(JSON.parse(line), cx);
@@ -418,7 +416,7 @@ export default class OmpNative extends View {
             console.warn("omp-native: bad message", String(e));
           }
         }
-        if (atEnd && !this.pageScroll) this.follow = true;
+        if (atEnd) this.follow = true;
         this.syncEntries(cx);
         this.syncComposer();
         if (this.perf?.keyAt) {
@@ -457,6 +455,12 @@ export default class OmpNative extends View {
     const view = h.viewport_size().height;
     const content = h.content_size().height;
     return content <= 0 || off + view >= content - 48;
+  }
+
+  /** Scrolled back down to the newest end (not still at it right after the wheel's first
+   *  turn up, which leaves following there): the transcript follows the end again. */
+  backAtEnd() {
+    return !this.follow && !this.pageScroll && !(this.wheel?.dir < 0) && this.atEnd();
   }
 
   onMessage(m, cx) {
@@ -663,22 +667,18 @@ export default class OmpNative extends View {
    *  timer names the tab and adopts the host (this can run inside render). */
   setPane(pane) {
     this.pane = pane;
-    this.tab = panes().find((p) => p.pane === pane)?.tab ?? this.tab;
     writePaneMap({ ...readPaneMap(), [this.id]: pane });
     this.adoptLater = true;
   }
 
   /** Ends hosts nothing shows any more: one whose pane was closed (it would sit raw in the
-   *  tab), or one in no tab whose session no pane holds. Every copy does it; ending one
-   *  twice is harmless. At quit nothing runs, so sessions go on. */
+   *  tab), or one in no tab whose session no pane holds. One copy does it every few
+   *  seconds; ending one twice is harmless. At quit nothing runs, so sessions go on. */
   sweep() {
     if (checking()) return;
-    const all = panes();
-    // The pane may have moved to another tab (tab.move): isShown() reads this.
-    if (this.pane) this.tab = all.find((p) => p.pane === this.pane)?.tab ?? this.tab;
-    // The rest is the same for every copy: one of them does it every few seconds.
     if (Date.now() - SWEPT < 4000) return;
     SWEPT = Date.now();
+    const all = panes();
     writePaneMap(liveMap(readPaneMap(), all));
     for (const address of strayHosts(all, terminals().filter((t) => !String(t.address).includes("/")), readPaneMap(), STRAYS, Date.now())) {
       hc(["kill", address]).catch(() => {});
@@ -836,24 +836,18 @@ export default class OmpNative extends View {
     this.focusedPane = f?.pane ?? null;
     if (!f?.pane) return;
     if (f.pane === this.pane) {
-      this.tab = f.tab;
       if (was !== this.pane) this.takeKeyboard();
       return;
     }
-    // The focused pane is a terminal one: `terminal` names it (no pane list to search).
-    if (!this.hostTerminal || f.terminal !== this.hostTerminal) return;
+    if (!this.hostTerminal || !panes().some((p) => p.pane === f.pane && p.terminal === this.hostTerminal)) return;
     run("pane.focus", { pane: this.pane });
     this.takeKeyboard();
   }
 
-  /** This view's tab is the one on screen in a visible window (its tab, learned with its pane). */
-  isShown() {
-    return !!this.tab && focused()?.tab === this.tab && appWindow()?.visible !== false;
-  }
-
   /** The person has this pane's tab on screen in the focused window. */
   looking() {
-    return !!appWindow()?.active && this.isShown();
+    const pane = this.pane ? panes().find((p) => p.pane === this.pane) : null;
+    return !!appWindow()?.active && !!pane && focused()?.tab === pane.tab;
   }
 
   /** Marks a finished turn seen once the person has the pane on screen: runs on every
@@ -1182,6 +1176,7 @@ export default class OmpNative extends View {
         } catch {}
       },
       toggle: (id, value, base, cx) => { view.folds.set(id, { value, base }); cx?.notify(); },
+      closeToast: (n, cx) => { view.closedToasts.add(`${n.id}\u0000${n.p.text ?? ""}`); cx?.notify(); },
       blob: (id) => view.blobs.get(id) ?? null,
       blobSize: (id) => view.blobSizes?.get(id) ?? null,
       logo: (size) => view.logo(size),
@@ -1306,7 +1301,7 @@ export default class OmpNative extends View {
     const dock = doc.region("dock");
     const layer = doc.region("layer");
     // Toasts float above the dock rather than flow with the transcript; a `ttl` ends them.
-    const toasts = (main?.c ?? []).filter((c) => c.k === "toast" && !c.p.hidden && !(c.p.ttl && env.now - c.seen > c.p.ttl));
+    const toasts = (main?.c ?? []).filter((c) => c.k === "toast" && !c.p.hidden && !(c.p.ttl && env.now - c.seen > c.p.ttl) && !this.closedToasts.has(`${c.id}\u0000${c.p.text ?? ""}`));
     if (toasts.some((c) => c.p.ttl)) env.ticking = true;
     // An assistant turn whose only content was thinking or tool calls (shown as their own
     // entries) arrives as an empty column: drawn, each would add one more 20 px gap.
@@ -1360,22 +1355,38 @@ export default class OmpNative extends View {
     if (this.perf && (w.from !== last?.from || w.to !== last?.to)) this.perf.spans++;
     this.range = w;
     this.layout = { ids, viewport, pad };
-    const rows = [div().id("row-top").flex_none().h(w.top)];
+    // Following the end, the entries are laid out bottom-up in a plain clipped column over
+    // the scrolling one: anything above that grows or shrinks (a text laid out a frame after
+    // it mounts, a measured height replacing its estimate, a recap coming or going) moves only
+    // what is out of sight. Held at the end by scroll_to_item, the scrolling column caught up
+    // a frame late, and the whole transcript jumped for that frame. Under the end column it
+    // stays mounted, one spacer as tall as the entries, kept at its end: a wheel turn up
+    // scrolls it and it takes over from there, with no frame elsewhere.
+    const follow = this.follow;
+    const rows = follow ? [] : [div().id("row-top").flex_none().h(w.top)];
     for (let i = w.from; i < w.to; i++) rows.push(wrap(items[i]));
-    rows.push(div().id("row-bottom").flex_none().h(w.bottom));
+    if (!follow) rows.push(div().id("row-bottom").flex_none().h(w.bottom));
     // Below the last entry: room for omp's status rows, which float there (see hudEl), so the
     // newest text is never under them and the end doesn't move when they come and go.
-    rows.push(div().id("row-end").flex_none().h(screen ? 12 : 44));
+    const endRow = () => div().id("row-end").flex_none().h(screen ? 12 : 44);
+    rows.push(endRow());
     this.rowCount = w.to - w.from;
-    const mainEl = v_flex().id("main").flex_1().min_h(0).w_full().pt(pad).overflow_y_scroll().track_scroll(scroll)
-      .on_scroll_wheel((e, cx) => {
-        const dir = e.delta.y > 0 ? -1 : e.delta.y < 0 ? 1 : 0;
-        if (dir < 0) this.follow = false;
-        if (dir) this.wheel = { dir, at: Date.now() };
-        cx.notify();
-      })
-      .children(rows);
-    if (this.follow) scroll.scroll_to_item(rows.length - 1);
+    const onWheel = (e, cx) => {
+      const dir = e.delta.y > 0 ? -1 : e.delta.y < 0 ? 1 : 0;
+      if (dir < 0) this.follow = false;
+      if (dir) this.wheel = { dir, at: Date.now() };
+      cx.notify();
+    };
+    const total = follow ? w.top + heightsOf(ids, this.heights).slice(w.from).reduce((s, h) => s + h, 0) : 0;
+    const scroller = v_flex().id("main").absolute().top(0).left(0).right(0).bottom(0).pt(pad).overflow_y_scroll().track_scroll(scroll)
+      .on_scroll_wheel(onWheel)
+      .children(follow ? [div().id("row-top").flex_none().h(total), endRow()] : rows);
+    // A short transcript still starts at the top: the inner column is at least as tall as the
+    // view, and only a taller one overflows (upwards, clipped).
+    const mainEl = v_flex().relative().flex_1().min_h(0).w_full().child(scroller)
+      .when(follow, (el) => el.child(v_flex().id("main-tail").absolute().top(0).left(0).right(0).bottom(0).overflow_hidden().justify_end()
+        .child(v_flex().id("main-end").flex_none().w_full().min_h("100%").pt(pad).children(rows))));
+    if (follow) scroll.scroll_to_item(1);
     else if (page) scroll.scroll_to_item(1 + page.at - w.from);
     // Entries never drawn yet are measured a few at a time out of sight (below the
     // transcript, clipped), nearest first, so scrolling up to them doesn't shift the view.
@@ -1392,7 +1403,7 @@ export default class OmpNative extends View {
     const docked = [];
     let aside = null;
     for (const c of layer?.c ?? []) {
-      if (c.p.hidden) continue;
+      if (c.p.hidden || (c.k === "toast" && this.closedToasts.has(`${c.id}\u0000${c.p.text ?? ""}`))) continue;
       // A settings sheet docks beside the session (Tern's aside): the transcript stays usable.
       if (c.k === "prefs" && c.p.size !== "screen" && !aside && (this.size?.width ?? 0) / (Number(settings().zoom) || 1) >= 1000) {
         aside = c;

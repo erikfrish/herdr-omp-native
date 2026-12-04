@@ -15,7 +15,6 @@ import { highlightLine } from "./highlight.js";
 import { withPalette, mix, contrast } from "./palette.js";
 import { swipeWay } from "./swipe.js";
 import { SPIN, EFFORT, iconGlyph, toolGlyph, keycap } from "./glyphs.js";
-import { mdBlocks } from "./mdblocks.js";
 
 export { withPalette };
 
@@ -28,12 +27,6 @@ const GAP = { none: 0, xs: 2, sm: 6, md: 10, lg: 16 };
 const SWIPES = new Map();
 /** Each editor's caret line and line count when last drawn (the caret is scrolled to on a change). */
 const EDITOR_SCROLL = new Map();
-/** Each markdown node's text when last drawn and since when it is unchanged, per document. */
-const MD_SEEN = new WeakMap();
-const MD_SEEN_MAX = 400;
-/** A growing answer longer than this is drawn per block; one still this long is one view. */
-const MD_SPLIT_MIN = 1500;
-const MD_STILL_MS = 2500;
 /** A word longer than this is drawn in pieces, so a long URL or path wraps in the composer. */
 const WORD_MAX = 24;
 function wordChunks(w) {
@@ -489,23 +482,9 @@ export class Renderer {
   k_md(n) {
     const text = String(n.p.text ?? "");
     if (!text) return div();
-    const md = (id, src) => TextView.markdown(id, src).selectable(true).text_size(14).w_full()
+    return TextView.markdown(`md-${n.id}`, text).selectable(true).text_size(14).w_full()
       .on_link_click((url, cx) => this.e.open(url, cx))
       .on_selection_change((sel, cx) => this.e.selectText(sel?.text ?? null, n.id));
-    // A long answer still growing is drawn a block per view: its finished blocks keep their
-    // parse and layout, and each new delta re-parses only the last one (one view re-parsed
-    // all of it every frame, the frame tripling over a long answer). Once it has been still
-    // for a while it is one view again, so a selection can run across its paragraphs.
-    let docSeen = MD_SEEN.get(this.e.doc);
-    if (!docSeen) MD_SEEN.set(this.e.doc, (docSeen = new Map()));
-    const seen = docSeen.get(n.id);
-    const changedAt = !seen || seen.text !== text ? this.e.now : seen.at;
-    docSeen.set(n.id, { text, at: changedAt });
-    if (docSeen.size > MD_SEEN_MAX) docSeen.delete(docSeen.keys().next().value);
-    const growing = seen != null && this.e.now - changedAt < MD_STILL_MS;
-    if (!growing || text.length < MD_SPLIT_MIN) return md(`md-${n.id}`, text);
-    this.e.ticking = true; // to become one view again once it is still
-    return v_flex().w_full().min_w(0).gap(12).children(mdBlocks(text).map((b, i) => md(`md-${n.id}-${i}`, b)));
   }
 
   k_math(n) {
@@ -1047,10 +1026,20 @@ export class Renderer {
 
   k_toast(n) {
     const t = this.t;
-    return v_flex().gap(2).px(14).py(10).rounded(10).bg(t.popover ?? t.surface).border_1().border_color(this.tone(n.p.tone, t.border)).shadow_md().max_w(420)
-      .child(div().text_size(13).child(String(n.p.text ?? "")))
-      .when(!!n.p.sub, (el) => el.child(div().text_size(12).text_color(t.muted).child(String(n.p.sub))))
-      .children(this.children(n));
+    const p = n.p;
+    // One with an action (Undo after a rewind) has no ttl: omp keeps it until another status
+    // replaces it. Its action is a button, and ✕ closes it here.
+    const label = p.action ? String(p.label ?? String(p.action).replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase())) : null;
+    const body = v_flex().gap(2).min_w(0)
+      .child(div().text_size(13).child(String(p.text ?? "")))
+      .when(!!p.sub, (el) => el.child(div().text_size(12).text_color(t.muted).child(String(p.sub))));
+    return h_flex().gap(10).items_center().px(14).py(10).rounded(10).bg(t.popover ?? t.surface).border_1().border_color(this.tone(p.tone, t.border)).shadow_md().max_w(420)
+      .child(body)
+      .children(this.children(n))
+      .when(!!label, (el) => el.child(div().id(`ta-${n.id}`).flex_none().px(8).py(2).rounded(6).text_size(12.5).font_semibold().text_color(t.accent).cursor_pointer()
+        .hover((s) => s.bg(t.hover)).on_click((e, cx) => { cx.stop_propagation(); this.run(n, p.action, e, cx); }).child(label)))
+      .when(!p.ttl, (el) => el.child(div().id(`tx-${n.id}`).flex_none().px(4).text_size(12).text_color(t.dim).cursor_pointer()
+        .hover((s) => s.text_color(t.foreground)).tooltip("Close").on_click((_e, cx) => { cx.stop_propagation(); this.e.closeToast(n, cx); }).child("✕")));
   }
 
   /** Overlays are placed by the view (layer); here only their card. */
