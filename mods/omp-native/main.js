@@ -43,6 +43,10 @@ const writePaneMap = (map) => {
 let TOOLS = null;
 /** The Tab chords go into Herdr's keymap once, not once per copy. */
 let KEYS_BOUND = false;
+/** When a copy last swept the pane map and stray hosts (shared by all copies). */
+let SWEPT = 0;
+/** Hosts seen without a view, by address → first seen (strayHosts), whichever copy swept. */
+const STRAYS = {};
 const LOGO = `mods/${MOD}/logo.svg`;
 /** Tern's reader measure, and the composer's (measure − 144). */
 const COLUMN = 880;
@@ -210,7 +214,6 @@ export default class OmpNative extends View {
     if (checking()) return;
     // Which pane shows this session is learned in the timer below (resolvePane) or when the
     // view takes the keyboard (claimPane): a copy can start in a tab that isn't shown.
-    this.strays = {};
     this.sweepTick = 0;
     // Tab and Shift+Tab move GPUI's focus before a key handler sees them; inside this
     // view they are omp's (completion, thinking level), so bind them to actions here.
@@ -240,7 +243,9 @@ export default class OmpNative extends View {
     this.entries = new Map(); // node id → { entity, rev, ticking }
     this.entryTick = 0;
     cx.timer.every(500, (cx) => {
-      if (this.ticking || this.measuring) cx.notify();
+      // A tab nobody sees does only its housekeeping: its pane, adoption, the sweep.
+      const shown = this.isShown();
+      if (shown && (this.ticking || this.measuring)) cx.notify();
       if (!this.pane) this.findPane();
       if (this.adoptLater) {
         this.adoptLater = false;
@@ -248,6 +253,7 @@ export default class OmpNative extends View {
         cx.spawn(async (cx) => this.adoptHost(cx));
       }
       if (++this.sweepTick % 10 === 0) this.sweep();
+      if (!shown) return;
       // A host just added shows beside the view until zoomed: checked every tick (keepZoomed
       // itself asks at most every 3 s, as zooming toggles).
       this.keepZoomed();
@@ -272,7 +278,8 @@ export default class OmpNative extends View {
         writeTextFile(`${dataDir()}/perf-${this.id}.log`, this.perfLog.join("\n"), this.perfText ?? null).then(() => { this.perfText = this.perfLog.join("\n"); }).catch(() => { this.perfText = undefined; });
         this.perf = newPerf();
       }
-      for (const [id, e] of this.entries) if (all || e.ticking) e.entity.set_props({ key: `${this.id}:${id}`, rev: e.rev, tick: this.entryTick });
+      // Running clocks in the entries on screen; a theme switch redraws every entry once.
+      for (const [id, e] of this.entries) if (all || (e.ticking && this.drawn?.has(id))) e.entity.set_props({ key: `${this.id}:${id}`, rev: e.rev, tick: this.entryTick });
     });
     // Herdr focuses the host's terminal when its agent is picked (Agents list, agent.next,
     // a notification): that pane sits under this one and shows raw host output. Hand the
@@ -656,6 +663,7 @@ export default class OmpNative extends View {
    *  timer names the tab and adopts the host (this can run inside render). */
   setPane(pane) {
     this.pane = pane;
+    this.tab = panes().find((p) => p.pane === pane)?.tab ?? this.tab;
     writePaneMap({ ...readPaneMap(), [this.id]: pane });
     this.adoptLater = true;
   }
@@ -666,8 +674,13 @@ export default class OmpNative extends View {
   sweep() {
     if (checking()) return;
     const all = panes();
+    // The pane may have moved to another tab (tab.move): isShown() reads this.
+    if (this.pane) this.tab = all.find((p) => p.pane === this.pane)?.tab ?? this.tab;
+    // The rest is the same for every copy: one of them does it every few seconds.
+    if (Date.now() - SWEPT < 4000) return;
+    SWEPT = Date.now();
     writePaneMap(liveMap(readPaneMap(), all));
-    for (const address of strayHosts(all, terminals().filter((t) => !String(t.address).includes("/")), readPaneMap(), this.strays, Date.now())) {
+    for (const address of strayHosts(all, terminals().filter((t) => !String(t.address).includes("/")), readPaneMap(), STRAYS, Date.now())) {
       hc(["kill", address]).catch(() => {});
     }
   }
@@ -823,18 +836,24 @@ export default class OmpNative extends View {
     this.focusedPane = f?.pane ?? null;
     if (!f?.pane) return;
     if (f.pane === this.pane) {
+      this.tab = f.tab;
       if (was !== this.pane) this.takeKeyboard();
       return;
     }
-    if (!this.hostTerminal || !panes().some((p) => p.pane === f.pane && p.terminal === this.hostTerminal)) return;
+    // The focused pane is a terminal one: `terminal` names it (no pane list to search).
+    if (!this.hostTerminal || f.terminal !== this.hostTerminal) return;
     run("pane.focus", { pane: this.pane });
     this.takeKeyboard();
   }
 
+  /** This view's tab is the one on screen in a visible window (its tab, learned with its pane). */
+  isShown() {
+    return !!this.tab && focused()?.tab === this.tab && appWindow()?.visible !== false;
+  }
+
   /** The person has this pane's tab on screen in the focused window. */
   looking() {
-    const pane = this.pane ? panes().find((p) => p.pane === this.pane) : null;
-    return !!appWindow()?.active && !!pane && focused()?.tab === pane.tab;
+    return !!appWindow()?.active && this.isShown();
   }
 
   /** Marks a finished turn seen once the person has the pane on screen: runs on every
@@ -1264,8 +1283,16 @@ export default class OmpNative extends View {
         if (bytes == null) return void this.pageTranscript(action === "omp_native_pageup", cx);
         // Esc in omp's kitty mode is CSI 27 u, as the key handler sends it.
         this.send({ t: "in", data: action === "omp_native_escape" ? keyBytes({ key: "escape", modifiers: {} }, this.kitty) : bytes });
-        // Enter sends the draft (unless it picks a completion): typing on starts the next one.
-        if (action === "omp_native_enter" && !this.completionOpen()) this.composer?.clearForSend();
+        // Enter sends the draft (unless it picks a completion): typing on starts the next one,
+        // and the transcript shows its end, as in any chat, even after paging up.
+        if (action === "omp_native_enter" && !this.completionOpen()) {
+          if (this.composer?.value().trim()) {
+            this.follow = true;
+            this.pageScroll = null;
+            cx.notify();
+          }
+          this.composer?.clearForSend();
+        }
       });
     }
     const sf = this.active();

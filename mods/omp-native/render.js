@@ -15,6 +15,7 @@ import { highlightLine } from "./highlight.js";
 import { withPalette, mix, contrast } from "./palette.js";
 import { swipeWay } from "./swipe.js";
 import { SPIN, EFFORT, iconGlyph, toolGlyph, keycap } from "./glyphs.js";
+import { mdBlocks } from "./mdblocks.js";
 
 export { withPalette };
 
@@ -27,6 +28,12 @@ const GAP = { none: 0, xs: 2, sm: 6, md: 10, lg: 16 };
 const SWIPES = new Map();
 /** Each editor's caret line and line count when last drawn (the caret is scrolled to on a change). */
 const EDITOR_SCROLL = new Map();
+/** Each markdown node's text when last drawn and since when it is unchanged, per document. */
+const MD_SEEN = new WeakMap();
+const MD_SEEN_MAX = 400;
+/** A growing answer longer than this is drawn per block; one still this long is one view. */
+const MD_SPLIT_MIN = 1500;
+const MD_STILL_MS = 2500;
 /** A word longer than this is drawn in pieces, so a long URL or path wraps in the composer. */
 const WORD_MAX = 24;
 function wordChunks(w) {
@@ -482,9 +489,23 @@ export class Renderer {
   k_md(n) {
     const text = String(n.p.text ?? "");
     if (!text) return div();
-    return TextView.markdown(`md-${n.id}`, text).selectable(true).text_size(14).w_full()
+    const md = (id, src) => TextView.markdown(id, src).selectable(true).text_size(14).w_full()
       .on_link_click((url, cx) => this.e.open(url, cx))
       .on_selection_change((sel, cx) => this.e.selectText(sel?.text ?? null, n.id));
+    // A long answer still growing is drawn a block per view: its finished blocks keep their
+    // parse and layout, and each new delta re-parses only the last one (one view re-parsed
+    // all of it every frame, the frame tripling over a long answer). Once it has been still
+    // for a while it is one view again, so a selection can run across its paragraphs.
+    let docSeen = MD_SEEN.get(this.e.doc);
+    if (!docSeen) MD_SEEN.set(this.e.doc, (docSeen = new Map()));
+    const seen = docSeen.get(n.id);
+    const changedAt = !seen || seen.text !== text ? this.e.now : seen.at;
+    docSeen.set(n.id, { text, at: changedAt });
+    if (docSeen.size > MD_SEEN_MAX) docSeen.delete(docSeen.keys().next().value);
+    const growing = seen != null && this.e.now - changedAt < MD_STILL_MS;
+    if (!growing || text.length < MD_SPLIT_MIN) return md(`md-${n.id}`, text);
+    this.e.ticking = true; // to become one view again once it is still
+    return v_flex().w_full().min_w(0).gap(12).children(mdBlocks(text).map((b, i) => md(`md-${n.id}-${i}`, b)));
   }
 
   k_math(n) {

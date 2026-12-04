@@ -2,7 +2,8 @@
 // frame, so the view draws only the entries near the viewport and stands spacers of their
 // known (or estimated) heights in for the rest.
 
-/** How far beyond the viewport, above and below, entries are drawn (px). */
+/** How far beyond the viewport, above and below, entries are drawn (px). 1500 (as Zed's 2048)
+ *  measured slower in the big session: more entries laid out on every frame. */
 export const MARGIN = 600;
 
 /** Entries measured out of sight per redraw (twice a second while any are left). */
