@@ -13,6 +13,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Textarea } from "gpui-base";
 import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, terminals, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
+import { switchView } from "./switch-view.js";
 import net from "net";
 import { fps_monitor } from "gpui-fps";
 import { TspDoc, plain } from "./doc.js";
@@ -147,6 +148,22 @@ class Entry extends View {
 export default class OmpNative extends View {
   init(_props, cx) {
     const p = props() ?? {};
+    if (p.switchTab) {
+      this.switching = true;
+      if (!checking()) cx.spawn(async (cx) => {
+        try {
+          await cx.sleep(100); // Let the menu that opened this dialog finish closing.
+          const [bun] = await this.tools();
+          await switchView(p.switchTab, p.pane, bun, readPaneMap(), cx);
+          closeOverlay(p.overlay);
+        } catch (err) {
+          this.switchError = String(err?.message ?? err);
+          console.warn(`omp-native: switch: ${this.switchError}`);
+          cx.notify();
+        }
+      });
+      return;
+    }
     if (p.bar) {
       this.bar = String(p.title ?? "");
       return;
@@ -179,6 +196,7 @@ export default class OmpNative extends View {
     this.tabName = typeof p.title === "string" ? p.title : undefined;
     /** Extra omp arguments from the pane's props (`args`: ["--approval-mode", "always-ask"]). */
     this.ompArgs = Array.isArray(p.args) ? p.args.map(String) : [];
+    this.launch = p.launch;
     this.surfaces = new Map(); // id → { id, mode, role, title, open, doc }
     this.blobs = new Map();
     this.title = "omp";
@@ -345,6 +363,10 @@ export default class OmpNative extends View {
     cx.notify();
     const session = (await readTextFile(`${this.statePath}.session`).catch(() => null))?.trim() || this.resume;
     const [bun, omp] = await this.tools();
+    if (this.launch?.owner) {
+      const r = await exec(bun, [`${home_()}/mods/${MOD}/handoff.ts`, "wait", this.launch.owner, this.launch.started], { timeout: 12000 });
+      if (r.code !== 0) throw new Error(r.stderr.trim());
+    }
     const name = `omp-native-${this.id}`.slice(0, 32);
     // Only called once this session's host is gone: a terminal still under its name holds
     // an omp whose host was killed hard. End it, or two omps would write one session file.
@@ -355,7 +377,7 @@ export default class OmpNative extends View {
     const args = ["run", "--bg", "--json", "--no-parent", "--rm", "--name", name, "--cwd", this.cwd, "--label", `omp-native=${this.id}`,
       "--", bun, `${home_()}/mods/${MOD}/host.ts`, "--state", this.statePath, "--blobs", `${dataDir()}/blobs`, "--appHome", home_(),
       "--dark", isDark(theme().background) ? "1" : "0",
-      ...(session ? ["--resume", session] : []), "--", omp, ...this.ompArgs];
+      ...(session ? ["--resume", session] : []), "--", ...(this.launch ? ["env", ...this.launch.env, this.launch.omp] : [omp]), ...this.ompArgs];
     const r = await hc(args);
     if (r.code !== 0) throw new Error(r.stderr?.trim() || r.stdout?.trim() || "could not start the omp host");
     for (let i = 0; i < 120; i++) {
@@ -1194,7 +1216,7 @@ export default class OmpNative extends View {
       openMenu: (node, items) => {
         const copyable = node.p.href ?? node.p.text ?? node.p.spans ?? node.p.label;
         const all = copyable && !items.some((it) => (typeof it === "string" ? it : it?.id) === "copy") ? [...items, "-", { id: "copy", label: "Copy" }] : items;
-        view.menu = { sf: sf.id, id: node.id, node, items: all, at: view.pointer };
+        view.menu = { sf: sf.id, id: node.id, node, items: [...all, { id: "switch-view", label: "Switch to OMP (TUI)" }], at: view.pointer };
         setShared("omp-native.menu", Date.now());
       },
       // Two selections: transcript text (`selectText`, from markdown) and a range in omp's editor.
@@ -1248,6 +1270,9 @@ export default class OmpNative extends View {
     if (this.id && !this.pane && !checking()) this.findPane(focused()?.tab);
     const t = withPalette(theme(), this.ompTheme);
     if (this.launcher) return div();
+    if (this.switching) return v_flex().size_full().justify_center().gap(8).px(12)
+      .child(div().child(this.switchError ?? "Switching OMP view…"))
+      .when(!!this.switchError, el => el.child(div().cursor_pointer().text_color(t.accent).child("Close").on_click(() => closeOverlay(props().overlay))));
     if (this.chooser) return this.chooserEl(t);
     if (this.bar != null) {
       return h_flex().size_full().px(12).items_center().gap(8).bg(t.chrome ?? t.surface).border_b(1).border_color(t.border).text_size(12).text_color(t.muted)
@@ -1258,6 +1283,13 @@ export default class OmpNative extends View {
       .key_context("OmpNative")
       .on_key_down((e, cx) => this.onKey(e, cx))
       .on_mouse_down("left", (_e, cx) => { if (this.fh.is_focused() || focused()?.pane !== this.pane) this.takeKeyboard(); this.claimPane(); if (this.menu) { this.menu = null; cx.notify(); } })
+      .on_mouse_down("right", (_e, cx) => {
+        const sf = this.active();
+        if (!sf || this.phase !== "live" || !this.pane) return;
+        cx.stop_propagation();
+        this.menu = { sf: sf.id, items: [{ id: "switch-view", label: "Switch to OMP (TUI)" }], at: this.pointer };
+        cx.notify();
+      })
       // Where the pointer is, in this view's px: context menus open there.
       .on_mouse_move((e) => { const z = Number(settings().zoom) || 1; this.pointer = { x: e.local_position.x / z, y: e.local_position.y / z }; })
       // A new width refits pictures in retained entries: the timer redraws them all once.
@@ -1568,7 +1600,10 @@ export default class OmpNative extends View {
               cx.stop_propagation();
               const node = this.menu.node;
               this.menu = null;
-              new Renderer(this.env(sf, t)).run(node, o.id, e, cx);
+              if (o.id === "switch-view") {
+                const tab = panes().find(p => p.pane === this.pane)?.tab;
+                if (tab) openOverlay({ mod: MOD, kind: "dialog", modal: true, width: 280, height: 84, props: { switchTab: tab, pane: this.pane } });
+              } else new Renderer(this.env(sf, t)).run(node, o.id, e, cx);
               cx.notify();
             });
         })));

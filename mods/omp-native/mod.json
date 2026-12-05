@@ -1,7 +1,7 @@
 {
   "place": "none",
   "title": "omp (native)",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "focusable": true,
   "overlay": { "kind": "popup", "width": 1, "height": 1, "frame": "none" },
   "palette": [

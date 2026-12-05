@@ -1,2 +1,2 @@
 { "compilerOptions": { "target": "esnext", "module": "esnext", "moduleResolution": "bundler", "strict": true, "noEmit": true, "allowJs": true, "checkJs": false, "allowImportingTsExtensions": true, "types": ["bun"], "skipLibCheck": true },
-  "include": ["mods/omp-native/host.ts", "mods/omp-native/wire.ts", "tests/**/*.ts"] }
+  "include": ["mods/omp-native/host.ts", "mods/omp-native/wire.ts", "mods/omp-native/handoff.ts", "tests/**/*.ts"] }

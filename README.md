@@ -40,6 +40,10 @@ interactive shell's PATH. [RECIPE.md](RECIPE.md) describes it for an agent to re
 - **A session for a given folder:**
   `herdr-app do tab.new --name omp --mod omp-native --props '{"id":"work1","cwd":"/path"}'`
   (`"args": [...]` in props adds omp arguments).
+- **Switch an existing session:** on Linux, right-click the native view and choose
+  **Switch to OMP (TUI)**. Layouts that integrate the switch can also offer it in
+  the command palette and in tab or terminal menus. It restarts OMP in the same tab
+  with the same saved session; wait for the current turn to finish first.
 - **Composer:** a real text field: type, select with the mouse, double-click a word, Ctrl+A,
   Ctrl+Z, cut, copy and paste as anywhere else; omp still completes, recalls and sends.
 - **Keys:** Enter sends, Shift+Enter is a new line, Esc stops, Alt+P models, Tab
