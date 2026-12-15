@@ -8,7 +8,7 @@ import { diffEdit, reconcile } from "./draft.js";
 
 export class Composer {
   /** `emit(ev)` sends a TSP event to omp. Needs a live host call (init or a handler). */
-  constructor(emit, { maxRows = 12 } = {}) {
+  constructor(emit, { maxRows = 12, onFocusChange = null } = {}) {
     this.emit = emit;
     this.state = TextareaState.new({ rows: 1 });
     this.state.set_auto_grow(1, maxRows);
@@ -18,7 +18,10 @@ export class Composer {
     this.known = "";
     this.pending = [];
     this.cursor = 0;
+    this.focused = false;
     this.state.on("change", () => this.changed());
+    this.state.on("focus", (_e, cx) => { this.focused = true; onFocusChange?.(true, cx); });
+    this.state.on("blur", (_e, cx) => { this.focused = false; onFocusChange?.(false, cx); });
   }
 
   /** The text area changed (typing, a paste, an undo): tell omp. */

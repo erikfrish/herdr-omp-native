@@ -53,10 +53,30 @@ export function contrast(a, b) {
   return (x + 0.05) / (y + 0.05);
 }
 
-/** Used when no omp theme is known. */
+/** Higher-contrast text colour (#0b0d12 or #ffffff) on a filled background. */
+export function onColor(bg) {
+  return contrast("#0b0d12", bg) >= contrast("#ffffff", bg) ? "#0b0d12" : "#ffffff";
+}
+
+/** Ensures `c` meets `min` contrast against `bg` by nudging it toward `fg` (binary search). */
+function ensureContrast(c, fg, bg, min) {
+  if (c && rgb(c) && contrast(c, bg) >= min) return c;
+  const base = c && rgb(c) ? c : bg;
+  if (contrast(fg, bg) < min) return fg;
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 8; i++) {
+    const mid = (lo + hi) / 2;
+    if (contrast(mix(fg, base, mid), bg) >= min) hi = mid;
+    else lo = mid;
+  }
+  return mix(fg, base, hi);
+}
+
+/** Used when no omp theme is known. Every light colour clears WCAG AA (4.5:1) on #f5f5f7. */
 const FALLBACK = {
   dark: { accent: "#5a8cff", success: "#3ecf8e", warning: "#f5a524", error: "#ff6166", info: "#35c7e6", violet: "#b89cff", number: "#f5b54a" },
-  light: { accent: "#3d6fff", success: "#2fae74", warning: "#d98a0b", error: "#e5484d", info: "#0e89a8", violet: "#7b55d6", number: "#b25e00" },
+  light: { accent: "#1d4ed8", success: "#15803d", warning: "#a16207", error: "#c81e1e", info: "#0e7490", violet: "#6d28d9", number: "#9a3412" },
 };
 
 /**
@@ -76,7 +96,14 @@ export function withPalette(theme, omp) {
   t.foreground = fg;
   const greyAccent = saturation(t.accent) < 0.2;
   t.accent = pick("accent", greyAccent ? f.accent : t.accent);
-  t.accent_foreground = luminance(t.accent) > 0.5 ? "#0b0d12" : "#ffffff";
+  t.accent_foreground = onColor(t.accent);
+  // Primary CTA solid fill follows accent so monochrome themes never draw a grey "disabled" primary button.
+  if (saturation(t.solid) < 0.2) {
+    t.solid = t.accent;
+    t.solid_foreground = t.accent_foreground;
+  } else {
+    t.solid_foreground = onColor(t.solid);
+  }
   t.success = pick("success", f.success);
   t.warning = pick("warning", f.warning);
   t.error = pick("error", f.error);
@@ -91,20 +118,26 @@ export function withPalette(theme, omp) {
   t.heading = pick("mdHeading", t.accent);
   t.codeInline = pick("mdCode", t.success);
   t.thinking = pick("thinkingText", null);
-  // The neutral scale: t/2 at 72% of the foreground, t/3 muted, t/4 dim; rings and fills at
-  // 6/9/14/22% of the foreground over the background.
-  t.secondary = mix(fg, bg, 0.72);
+  // Surface fills & hairline rings: tuned so OLED black and crisp white keep readable separation.
+  t.line1 = mix(fg, bg, dark ? 0.07 : 0.05);
+  t.line2 = mix(fg, bg, dark ? 0.11 : 0.09);
+  t.line3 = mix(fg, bg, dark ? 0.17 : 0.15);
+  t.line4 = mix(fg, bg, dark ? 0.30 : 0.28);
+  t.codeFill = mix(fg, bg, dark ? 0.05 : 0.035);
+  t.raisedFill = mix(fg, bg, dark ? 0.075 : 0.05);
+  t.sheetBg = mix(fg, bg, dark ? 0.055 : 0.02);
+  t.scrim = dark ? "#00000088" : "#00000040";
+  // The neutral text scale: every text tier clears WCAG AA over surfaces; `faint` is for
+  // decorative guides/ticks only.
+  t.secondary = ensureContrast(mix(fg, bg, 0.76), fg, t.raisedFill, 7.0);
   const near = (a, b) => !a || Math.abs(luminance(a) - luminance(b)) < 0.08;
-  t.muted = pick("muted", near(t.muted, fg) ? mix(fg, bg, 0.62) : t.muted);
-  t.dim = pick("dim", near(t.dim, fg) || near(t.dim, t.muted) ? mix(fg, bg, 0.42) : t.dim);
+  const rawMuted = pick("muted", near(t.muted, fg) ? mix(fg, bg, dark ? 0.65 : 0.68) : t.muted);
+  t.muted = ensureContrast(near(rawMuted, fg) ? mix(fg, bg, dark ? 0.65 : 0.68) : rawMuted, fg, t.raisedFill, 5.2);
+  const rawDim = pick("dim", near(t.dim, fg) || near(t.dim, t.muted) ? mix(fg, bg, dark ? 0.56 : 0.62) : t.dim);
+  t.dim = ensureContrast(near(rawDim, fg) ? mix(fg, bg, dark ? 0.56 : 0.62) : rawDim, fg, t.raisedFill, 4.5);
+  t.faint = mix(fg, bg, 0.42);
   t.thinking = t.thinking ?? t.muted;
-  t.comment = t.comment ?? t.dim;
-  t.line1 = mix(fg, bg, 0.06);
-  t.line2 = mix(fg, bg, 0.09);
-  t.line3 = mix(fg, bg, 0.14);
-  t.line4 = mix(fg, bg, 0.22);
-  t.codeFill = mix(fg, bg, 0.03);
-  t.raisedFill = mix(fg, bg, 0.06);
+  t.comment = t.comment ?? t.muted;
   t.border = t.line3;
   t.hover = t.line1;
   t.selected = t.line2;
@@ -114,9 +147,10 @@ export function withPalette(theme, omp) {
   // A grey ANSI palette (a monochrome theme) gets real hues for program output.
   if ([1, 2, 3, 4].every((i) => saturation(t[`ansi${i}`]) < 0.2)) {
     const hues = [null, t.error, t.success, t.warning, t.accent, t.violet, t.info];
+    const brightTarget = dark ? "#ffffff" : "#000000";
     for (let i = 1; i <= 6; i++) {
       t[`ansi${i}`] = hues[i];
-      t[`ansi${i + 8}`] = mix(hues[i], "#ffffff", 0.8);
+      t[`ansi${i + 8}`] = mix(hues[i], brightTarget, 0.8);
     }
   }
   t.omp = tokens ?? {};

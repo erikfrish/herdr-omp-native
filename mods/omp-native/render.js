@@ -11,6 +11,7 @@ import { div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, HoverCard } from "gpui-base";
 import { ansiOf, parseAnsi } from "./ansi.js";
 import { plain } from "./doc.js";
+import { splitFences } from "./fences.js";
 import { highlightLine } from "./highlight.js";
 import { withPalette, mix, contrast } from "./palette.js";
 import { swipeWay } from "./swipe.js";
@@ -490,9 +491,42 @@ export class Renderer {
   k_md(n) {
     const text = String(n.p.text ?? "");
     if (!text) return div();
-    return TextView.markdown(`md-${n.id}`, text).selectable(true).text_size(14).w_full()
+    const parts = splitFences(text);
+    const mdEl = (id, src) => TextView.markdown(id, src).selectable(true).text_size(14).w_full()
       .on_link_click((url, cx) => this.e.open(url, cx))
-      .on_selection_change((sel, cx) => this.e.selectText(sel?.text ?? null, n.id));
+      .on_selection_change((sel, cx) => this.e.selectText(sel?.text ?? null, id));
+    if (!parts) return mdEl(`md-${n.id}`, text);
+    return v_flex().w_full().min_w(0).gap(8).children(parts.map((p, i) => (
+      p.kind === "md" ? mdEl(`md-${n.id}-${i}`, p.text) : this.fenceBlock(`${n.id}-f${i}`, p.text, p.lang)
+    )));
+  }
+
+  /** Copy button with a short "Copied" confirmation (backed by `env.copied` / `env.markCopied`). */
+  copyBtn(key, text) {
+    const t = this.t;
+    const done = this.e.isCopied?.(key);
+    if (done) this.e.ticking = true;
+    return h_flex().id(`cp-${key}`).flex_none().gap(4).items_center().h(22).px(8).rounded(6)
+      .text_size(12).text_color(done ? t.success : t.muted).cursor_pointer()
+      .hover((s) => s.bg(t.line1).text_color(done ? t.success : t.foreground))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.e.copy(text, cx);
+        this.e.markCopied?.(key, cx);
+      })
+      .child(div().text_size(12).child(done ? "✓" : iconGlyph("copy")))
+      .child(done ? "Copied" : "Copy");
+  }
+
+  /** Markdown fenced code block: 32 px head (language + Copy) over a highlighted code body. */
+  fenceBlock(id, text, lang) {
+    const t = this.t;
+    const lines = text.split("\n");
+    return v_flex().id(`fb-${id}`).w_full().min_w(0).rounded(12).bg(t.codeFill).border_1().border_color(t.line2).overflow_hidden()
+      .child(h_flex().h(32).px(14).items_center().border_b(1).border_color(t.line1)
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(lang || ""))
+        .child(this.copyBtn(id, text)))
+      .child(div().min_w(0).px(14).py(12).child(this.codeBlock(id, lines, { lang })));
   }
 
   k_math(n) {
@@ -549,9 +583,13 @@ export class Renderer {
     const text = String(n.p.text ?? "").replace(/\n$/, "");
     const lines = text.split("\n");
     const body = this.clamp(n, lines, (ls, off) => this.codeBlock(n.id, ls, { start: (n.p.start ?? 1) + off, nums: n.p.nums?.slice(off, off + ls.length), numbered: !!n.p.numbers || n.p.start != null, marks: n.p.marks, lang: n.p.lang, path: n.p.path }));
-    return this.act(n, v_flex().min_w(0).rounded(12).bg(this.t.codeFill).border_1().border_color(this.t.line2).px(14).py(12).gap(4)
-      .when(!!n.p.path && !this.inTool(n), (el) => el.child(div().text_size(11.5).font_family(this.e.mono).text_color(this.t.muted).child(n.p.path)))
-      .child(body));
+    const inTool = this.inTool(n);
+    const label = !inTool ? (n.p.path || n.p.lang || "") : "";
+    return this.act(n, v_flex().min_w(0).rounded(12).bg(this.t.codeFill).border_1().border_color(this.t.line2).overflow_hidden()
+      .when(!inTool, (el) => el.child(h_flex().h(32).px(14).items_center().border_b(1).border_color(this.t.line1)
+        .child(div().flex_1().min_w(0).truncate().text_size(12).when(!!n.p.path, (x) => x.font_family(this.e.mono)).text_color(this.t.muted).child(label))
+        .child(this.copyBtn(`code-${n.id}`, text))))
+      .child(div().min_w(0).px(14).py(12).child(body)));
   }
 
   inTool(n) {

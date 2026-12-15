@@ -206,6 +206,8 @@ export default class OmpNative extends View {
     this.error = null;
     this.exitCode = null;
     this.folds = new Map();
+    /** Recently copied code blocks: key → expiry timestamp (ms), for the "Copied" label. */
+    this.copied = new Map();
     /** Toasts closed here, by id and text (omp keeps one with an action, e.g. Undo, until another replaces it). */
     this.closedToasts = new Set();
     this.menu = null;
@@ -1194,6 +1196,18 @@ export default class OmpNative extends View {
       cellScale: 1,
       emit: (ev) => view.emit(sf, ev),
       copy: (text, cx) => cx?.write_to_clipboard(text),
+      isCopied: (key) => {
+        const until = view.copied.get(key);
+        if (!until) return false;
+        if (Date.now() < until) return true;
+        view.copied.delete(key);
+        return false;
+      },
+      markCopied: (key, cx) => {
+        view.copied.set(key, Date.now() + 1500);
+        cx?.notify();
+        cx?.timer.after(1550, (cx) => cx.notify());
+      },
       // GPUI opens absolute http(s) URLs only: a model's link can't hand a file:, smb: or
       // .desktop URI to whatever the desktop registered for it.
       open: (url, cx) => {
