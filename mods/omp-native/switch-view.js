@@ -15,6 +15,14 @@ async function handoff(bun, operation, pid, state, expected = []) {
   return JSON.parse(r.stdout);
 }
 
+export function switchCandidate(tab, pane, list = panes(), hosts = terminals()) {
+  if (!spaces().some(s => !s.machine && s.tabs.some(t => t.id === tab))) return null;
+  const matching = list.filter(p => p.tab === tab && (p.mod === MOD
+    || (p.terminal && p.program?.key === "omp" && !hosts.some(t => t.address === p.terminal && t.labels?.[MOD]))));
+  return pane ? matching.find(p => p.pane === pane) ?? null
+    : matching.find(p => p.focused) ?? matching.find(p => p.mod === MOD) ?? (matching.length === 1 ? matching[0] : null);
+}
+
 export async function switchView(tab, pane, bun, paneMap, cx) {
   // A reload can cancel the task before its finally block runs.
   if ((activeSwitches.get(tab) ?? 0) > Date.now()) throw new Error("An OMP view switch is already running.");
@@ -24,9 +32,7 @@ export async function switchView(tab, pane, bun, paneMap, cx) {
     if (!space || space.machine) throw new Error("Select a local OMP tab.");
     const list = panes().filter(p => p.tab === tab);
     const hosts = terminals().filter(t => t.labels?.[MOD]);
-    const matching = list.filter(p => p.mod === MOD || (p.terminal && p.program?.key === "omp" && !hosts.some(t => t.address === p.terminal)));
-    const previous = pane ? matching.find(p => p.pane === pane)
-      : matching.find(p => p.focused) ?? matching.find(p => p.mod === MOD) ?? (matching.length === 1 ? matching[0] : null);
+    const previous = switchCandidate(tab, pane, list, hosts);
     if (!previous) throw new Error("Select the OMP pane you want to switch.");
     const native = previous.mod === MOD;
 
