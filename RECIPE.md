@@ -16,7 +16,9 @@ One pane, the session view, on the theme's `background`, UI text 13 px, prose 14
   rest stand in as spacers of their measured height): a centered column 880 px wide at most, 16 px side padding.
   - Your turns: right-aligned bubbles, max 540 px, radius 18 with a 6 px bottom-right
     corner, a neutral fill (`line2`: the foreground mixed into the background), padding 16×10.
-  - Answers: markdown, selectable, links underlined in `accent`.
+  - Answers: markdown, selectable, links underlined in `accent`. A closed ```` ```svg ````
+    fence draws as its picture, fitted to the column, with `var(--fg)`, `var(--muted)`,
+    `var(--c1)`… and `currentColor` mapped to theme colours.
   - Tool cards: a head row (tool glyph, name, intent, duration) and a framed body:
     ANSI output in the mono face 12.5 px, code with line numbers and light highlighting,
     diffs. Running tools show a spinner and a ticking clock.

@@ -14,6 +14,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Textarea } from "gpui-base";
 import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, terminals, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
 import { switchView } from "./switch-view.js";
+import { hashText, svgSize, themedSvg } from "./svgpicture.js";
 import net from "net";
 import { fps_monitor } from "gpui-fps";
 import { TspDoc, plain } from "./doc.js";
@@ -1178,6 +1179,26 @@ export default class OmpNative extends View {
     return svg(LOGO).size(size).flex_none().text_color(t.foreground);
   }
 
+  /** An ```svg fence's picture, themed, as a file: `{ path, w, h, ready }`, or null when the
+   *  svg is incomplete or states no size. Written once per content; entries redraw when ready. */
+  svgFile(src, t) {
+    const size = svgSize(src);
+    if (!size) return null;
+    const text = themedSvg(src, t);
+    // image() resolves an svg only relative to the app home (as mods' own icons are).
+    const name = `data/${MOD}/svg-${hashText(text)}.svg`;
+    this.svgs ??= new Map();
+    let f = this.svgs.get(name);
+    if (f) return f;
+    f = { path: name, ...size, ready: false };
+    this.svgs.set(name, f);
+    // A forced theme check redraws every retained entry on the next tick.
+    const done = () => { f.ready = true; this.themeKey = null; };
+    const path = `${home_()}/${name}`;
+    writeTextFile(path, text, null).then(done, () => readTextFile(path).then((old) => { if (old === text) done(); }, () => {}));
+    return f;
+  }
+
   env(sf, t) {
     const view = this;
     return {
@@ -1196,6 +1217,7 @@ export default class OmpNative extends View {
       cellScale: 1,
       emit: (ev) => view.emit(sf, ev),
       copy: (text, cx) => cx?.write_to_clipboard(text),
+      svgFile: (src) => view.svgFile(src, t),
       isCopied: (key) => {
         const until = view.copied.get(key);
         if (!until) return false;
