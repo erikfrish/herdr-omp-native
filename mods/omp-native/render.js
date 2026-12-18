@@ -497,8 +497,19 @@ export class Renderer {
       .on_selection_change((sel, cx) => this.e.selectText(sel?.text ?? null, id));
     if (!parts) return mdEl(`md-${n.id}`, text);
     return v_flex().w_full().min_w(0).gap(8).children(parts.map((p, i) => (
-      p.kind === "md" ? mdEl(`md-${n.id}-${i}`, p.text) : this.fenceBlock(`${n.id}-f${i}`, p.text, p.lang)
+      p.kind === "md" ? mdEl(`md-${n.id}-${i}`, p.text)
+        : p.lang === "svg" ? this.svgFence(`${n.id}-f${i}`, p.text)
+          : this.fenceBlock(`${n.id}-f${i}`, p.text, p.lang)
     )));
+  }
+
+  /** An ```svg fence drawn as its picture, fitted to the column; the code block until the
+   *  picture's file is written (and while the fence is still streaming). */
+  svgFence(id, text) {
+    const f = this.e.svgFile?.(text);
+    if (!f?.ready) return this.fenceBlock(id, text, "svg");
+    const k = Math.min(1, (this.e.width ?? COLUMN_W) / f.w);
+    return div().id(`svg-${id}`).flex_none().child(image(f.path).w(Math.round(f.w * k)).h(Math.round(f.h * k)));
   }
 
   /** Copy button with a short "Copied" confirmation (backed by `env.copied` / `env.markCopied`). */
