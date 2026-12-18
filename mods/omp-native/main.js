@@ -13,7 +13,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Textarea } from "gpui-base";
 import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, terminals, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
-import { switchView } from "./switch-view.js";
+import { switchCandidate, switchView } from "./switch-view.js";
 import net from "net";
 import { fps_monitor } from "gpui-fps";
 import { TspDoc, plain } from "./doc.js";
@@ -179,10 +179,12 @@ export default class OmpNative extends View {
       this.launcher = true;
       if (checking()) return;
       const cwd = focused()?.cwd || spaces().find((s) => s.active)?.folder || home();
+      const candidate = switchCandidate(focused()?.tab, focused()?.pane);
+      const switchTarget = candidate ? { tab: candidate.tab, pane: candidate.pane, native: candidate.mod === MOD } : null;
       cx.spawn(async () => {
         const recent = await recentSessions(cwd).catch(() => []);
-        if (recent.length) {
-          openOverlay({ mod: MOD, kind: "dialog", width: 520, height: 150 + Math.min(5, recent.length) * 46, props: { chooser: { cwd, recent } } });
+        if (recent.length || switchTarget) {
+          openOverlay({ mod: MOD, kind: "dialog", width: 520, height: 150 + Math.min(5, recent.length) * 46 + (switchTarget ? 46 : 0), props: { chooser: { cwd, recent, switchTarget } } });
         } else openSession(cwd, null);
         if (p.overlay) closeOverlay(p.overlay);
       });
@@ -611,12 +613,16 @@ export default class OmpNative extends View {
   }
 
   chooserEl(t) {
-    const { cwd, recent } = this.chooser;
+    const { cwd, recent, switchTarget } = this.chooser;
     const close = () => closeOverlay(props().overlay);
-    // Choice 0 is a new session, 1… the recent ones; arrows move it, Enter opens it.
-    const at = Math.max(0, Math.min(recent.length, this.choice ?? 0));
+    // New session, recent sessions, then the optional current-session view switch.
+    const count = 1 + recent.length + (switchTarget ? 1 : 0);
+    const at = Math.max(0, Math.min(count - 1, this.choice ?? 0));
     const open = (i) => {
-      openSession(cwd, i === 0 ? null : recent[i - 1].path, i === 0 ? null : recent[i - 1].title);
+      if (switchTarget && i === recent.length + 1) {
+        openOverlay({ mod: MOD, kind: "dialog", width: 360, height: 120,
+          props: { switchTab: switchTarget.tab, pane: switchTarget.pane } });
+      } else openSession(cwd, i === 0 ? null : recent[i - 1].path, i === 0 ? null : recent[i - 1].title);
       close();
     };
     const row = (i, title, detail) => {
@@ -635,7 +641,7 @@ export default class OmpNative extends View {
         if (k === "enter") return open(at);
         if (k === "escape") return close();
         if (k === "down" || k === "up") {
-          this.choice = (at + (k === "down" ? 1 : recent.length)) % (recent.length + 1);
+          this.choice = (at + (k === "down" ? 1 : count - 1)) % count;
           cx.stop_propagation();
           cx.notify();
         }
@@ -644,7 +650,9 @@ export default class OmpNative extends View {
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(cwd)))
       .child(row(0, "New session", at === 0 ? "⏎" : ""))
       .child(div().pt(6).text_size(11.5).text_color(t.dim).child("Continue a recent session in this folder  ↑↓"))
-      .children(recent.map((r, i) => row(i + 1, r.title || "(untitled)", at === i + 1 ? `${r.at}  ⏎` : r.at)));
+      .children(recent.map((r, i) => row(i + 1, r.title || "(untitled)", at === i + 1 ? `${r.at}  ⏎` : r.at)))
+      .when(!!switchTarget, el => el.child(row(recent.length + 1,
+        `Switch current session to OMP (${switchTarget.native ? "TUI" : "native"})`, at === recent.length + 1 ? "⏎" : "")));
   }
 
   /** A terminal program owns omp's pane: show the host's terminal (it carries the program) in a window. */

@@ -1,18 +1,8 @@
-import { openSync, closeSync, readSync, readFileSync, readdirSync, readlinkSync, statSync } from "node:fs";
+import { openSync, closeSync, readSync, readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
+import { ProcessGone, processTable } from "./procinfo.ts";
 
 const [operation, targetPid, nativeState, expectedPid, expectedStart, expectedSession] = process.argv.slice(2);
-
-function identity(base: string) {
-  try {
-    const stat = readFileSync(`${base}/stat`, "utf8");
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    return fields[0] === "Z" ? null : fields[19];
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw e;
-  }
-}
 
 function sessionHeader(file: string) {
   const fd = openSync(file, "r");
@@ -29,77 +19,78 @@ function sessionHeader(file: string) {
 }
 
 try {
+  const table = processTable();
+  const isOmp = (pid: number) => {
+    const exe = table.exe(pid);
+    return exe !== null && basename(exe) === "omp";
+  };
   if (operation === "wait") {
     if (!targetPid || !/^[1-9]\d*$/.test(targetPid) || !nativeState || !/^\d+$/.test(nativeState)) throw new Error("Invalid previous OMP process.");
     const until = Date.now() + 10000;
-    while (identity(`/proc/${targetPid}`) === nativeState) {
+    while (table.identity(Number(targetPid))?.started === nativeState) {
       if (Date.now() >= until) throw new Error("The previous OMP process is still running; session not reopened.");
       await Bun.sleep(50);
     }
     process.exit(0);
   }
-  if (process.platform !== "linux") throw new Error("Switching OMP views currently requires a local Linux terminal.");
+  if (operation !== "inspect" && operation !== "stop") throw new Error("Unknown handoff operation.");
   if (!targetPid || !/^[1-9]\d*$/.test(targetPid)) throw new Error("No running OMP process.");
-  let pid = targetPid;
+  let pid = Number(targetPid);
   if (nativeState) {
     const host = JSON.parse(readFileSync(nativeState, "utf8"));
-    if (host.pid !== Number(targetPid) || !Number.isSafeInteger(host.omp) || host.omp <= 0) throw new Error("The native OMP host changed. Try again.");
-    pid = String(host.omp);
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    if (stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1] !== targetPid) throw new Error("The native host no longer owns this OMP process.");
-  } else if (basename(readlinkSync(`/proc/${pid}/exe`)) !== "omp") {
+    if (host.pid !== pid || !Number.isSafeInteger(host.omp) || host.omp <= 0) throw new Error("The native OMP host changed. Try again.");
+    pid = host.omp;
+    if (table.identity(pid)?.ppid !== host.pid) throw new Error("The native host no longer owns this OMP process.");
+  } else if (!isOmp(pid)) {
     // An interactive shell may remain the foreground group leader while OMP is its child.
-    const fields = (p: string) => {
-      const stat = readFileSync(`/proc/${p}/stat`, "utf8");
-      return stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    };
-    const group = fields(pid)[2];
-    const children = readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim().split(/\s+/);
-    const omps = children.filter(p => {
-      try { return basename(readlinkSync(`/proc/${p}/exe`)) === "omp" && fields(p)[2] === group; }
-      catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return false; throw e; }
-    });
+    const leader = table.identity(pid);
+    if (!leader) throw new Error("The foreground terminal does not own a single OMP process.");
+    const omps = table.children(pid).filter(p => isOmp(p) && table.identity(p)?.pgid === leader.pgid);
     if (omps.length !== 1) throw new Error("The foreground terminal does not own a single OMP process.");
     pid = omps[0]!;
   }
-  const base = `/proc/${pid}`;
-  const started = identity(base);
-  const omp = readlinkSync(`${base}/exe`);
-  if (!started || basename(omp) !== "omp") throw new Error("The pane is no longer running OMP.");
+  const ident = table.identity(pid);
+  const omp = table.exe(pid);
+  if (!ident || !omp || basename(omp) !== "omp") throw new Error("The pane is no longer running OMP.");
+  const started = ident.started;
   const sessions = new Set<string>();
-  for (const fd of readdirSync(`${base}/fd`)) {
+  for (const file of table.openFiles(pid, path => path.endsWith(".jsonl"))) {
+    if (!file.writable) continue;
     try {
-      const file = readlinkSync(`${base}/fd/${fd}`);
-      if (!file.endsWith(".jsonl")) continue;
-      const flags = /^flags:\s+([0-7]+)/m.exec(readFileSync(`${base}/fdinfo/${fd}`, "utf8"));
-      if (!flags || !(parseInt(flags[1]!, 8) & 3) || !statSync(file).isFile() || !sessionHeader(file)) continue;
-      sessions.add(file);
+      if (!statSync(file.path).isFile() || !sessionHeader(file.path)) continue;
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw e;
     }
+    sessions.add(file.path);
   }
   if (sessions.size !== 1) throw new Error("Cannot identify a single saved OMP session. The current view was not closed.");
-  const env = readFileSync(`${base}/environ`, "utf8").split("\0").filter((s) => /^(HOME|OMP_PROFILE|PI_PROFILE|PI_CODING_AGENT_DIR)=/.test(s));
-  const argv = readFileSync(`${base}/cmdline`, "utf8").split("\0");
+  const command = table.command(pid);
+  const env = command.env.filter((s) => /^(HOME|OMP_PROFILE|PI_PROFILE|PI_CODING_AGENT_DIR)=/.test(s));
   const args: string[] = [];
-  for (let i = 1; i < argv.length && argv[i] !== "--"; i++) {
-    const a = argv[i]!;
-    if (a === "--profile" || a === "--session-dir") args.push(a, argv[++i]!);
-    else if (/^--(?:profile|session-dir)=/.test(a) || a === "--no-extensions") args.push(a);
+  for (let i = 1; i < command.argv.length && command.argv[i] !== "--"; i++) {
+    const a = command.argv[i]!;
+    if (a === "--profile" || a === "--session-dir") {
+      if (i + 1 >= command.argv.length) throw new Error(`OMP was started with ${a} but no value.`);
+      args.push(a, command.argv[++i]!);
+    } else if (/^--(?:profile|session-dir)=/.test(a) || a === "--no-extensions") args.push(a);
   }
-  const cwd = readlinkSync(`${base}/cwd`);
-  if (identity(base) !== started) throw new Error("OMP exited before switching views.");
+  const cwd = table.cwd(pid);
+  const session = sessions.values().next().value;
+  if (table.identity(pid)?.started !== started) throw new Error("OMP exited before switching views.");
   if (operation === "stop") {
-    if (pid !== expectedPid || started !== expectedStart || !sessions.has(expectedSession ?? "")) throw new Error("OMP changed sessions before switching. No process was stopped.");
-    process.kill(Number(pid), "SIGTERM"); // omp flushes its draft and closes its session on SIGTERM.
+    if (String(pid) !== expectedPid || started !== expectedStart || !sessions.has(expectedSession ?? "")) throw new Error("OMP changed sessions before switching. No process was stopped.");
+    // The identity check and the signal are separate syscalls; re-check immediately before signalling a reusable pid.
+    if (table.identity(pid)?.started !== started) throw new Error("OMP exited before switching views.");
+    process.kill(pid, "SIGTERM"); // omp flushes its draft and closes its session on SIGTERM.
     const until = Date.now() + 8000;
-    while (identity(base) === started) {
+    while (table.identity(pid)?.started === started) {
       if (Date.now() >= until) throw new Error("OMP did not exit cleanly; no second process was started.");
       await Bun.sleep(50);
     }
-  } else if (operation !== "inspect") throw new Error("Unknown handoff operation.");
-  console.log(JSON.stringify({ session: sessions.values().next().value, cwd, omp, args, env, pid, started }));
+  }
+  console.log(JSON.stringify({ session, cwd, omp, args, env, pid: String(pid), started }));
 } catch (e) {
-  console.error(e instanceof Error ? e.message : String(e));
+  console.error(e instanceof ProcessGone ? "OMP exited before switching views." : e instanceof Error ? e.message : String(e));
   process.exitCode = 1;
 }
