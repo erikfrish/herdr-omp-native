@@ -20,3 +20,15 @@ test("a line of many reads is joined once", () => {
   const [line] = l.push(enc("y\n"));
   expect(line.length).toBe(500001);
 });
+
+test("lines arrive where Buffer's toString() gives nothing", () => {
+  const { toString } = Buffer.prototype;
+  Buffer.prototype.toString = () => "";
+  let lines;
+  try {
+    lines = new Lines().push(enc(`${"x".repeat(8191)}ж✔😀\n\n%41\n`));
+  } finally {
+    Buffer.prototype.toString = toString;
+  }
+  expect(lines).toEqual([`${"x".repeat(8191)}ж✔😀`, "%41"]);
+});
