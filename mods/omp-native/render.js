@@ -684,10 +684,11 @@ export class Renderer {
     // `w`/`h` are the picture's own pixels (from the node, else read from the blob by the
     // host): fit them in the column, thumbnails smaller; unknown, a box the image fits into.
     const thumb = String(p.role ?? "").includes("reads");
-    // In your own bubble (540 px, 16 px padding) a picture fits the bubble, not the column.
+    // In your own bubble (75% of the column, 16 px padding) a picture fits the bubble, not the column.
     let inBubble = false;
     for (let a = n.parent; a && !inBubble; a = a.parent) inBubble = a.p?.role === "omp.user";
-    const [mw, mh] = thumb ? [360, 200] : [Math.min(inBubble ? 508 : COLUMN_W, this.e.width ?? COLUMN_W), 480];
+    const col = this.e.width ?? COLUMN_W;
+    const [mw, mh] = thumb ? [360, 200] : [inBubble ? col * 0.75 - 32 : col, 480];
     const own = !p.w || !p.h ? this.e.blobSize?.(p.blob) : null;
     const w = p.w || own?.w || mw;
     const h = p.h || own?.h || mh;
@@ -1362,8 +1363,8 @@ export class Renderer {
     const t = this.t;
     const tools = n.c.find((c) => c.p.role === "omp.user.tools");
     const body = n.c.filter((c) => c !== tools && !c.p.hidden);
-    return v_flex().w_full().items_end().gap(4).py(4)
-      .child(this.act(n, v_flex().id(`u-${n.id}`).max_w(540).px(16).py(10).rounded_tl(18).rounded_tr(18).rounded_bl(18).rounded_br(6).bg(t.userBubble).gap(8).children(body.map((c) => this.node(c)))))
+    return v_flex().w_full().items_start().gap(4).py(4)
+      .child(this.act(n, v_flex().id(`u-${n.id}`).max_w("75%").px(16).py(10).rounded_tl(18).rounded_tr(18).rounded_bl(18).rounded_br(6).bg(t.userBubble).gap(8).children(body.map((c) => this.node(c)))))
       .when(!!tools, (el) => el.child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim).opacity(0.8).child(this.node(tools))));
   }
 
