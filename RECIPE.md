@@ -14,6 +14,8 @@ One pane, the session view, on the theme's `background`, UI text 13 px, prose 14
 
 - **Transcript** (scrolls; only the entries within 600 px of the viewport are drawn, the
   rest stand in as spacers of their measured height): a centered column 880 px wide at most, 16 px side padding.
+  The palette's chat width (shared key `omp-native.width`) makes it 1000 px (`wide`) or the
+  pane's width (`full`), as Tern's Chat width does.
   - Your turns: right-aligned bubbles, max 540 px, radius 18 with a 6 px bottom-right
     corner, a neutral fill (`line2`: the foreground mixed into the background), padding 16×10.
   - Answers: markdown, selectable, links underlined in `accent`. A closed ```` ```svg ````
@@ -36,7 +38,7 @@ One pane, the session view, on the theme's `background`, UI text 13 px, prose 14
     (`43 tools · 149K tok · $1.62 · 7m 43s`); click folds and unfolds the body; while
     folded, resting on the head shows the task in a hovercard.
   - Ask forms: a card with options as rows; a yes/no deck shows one card at a time.
-- **Dock** (bottom, 736 px wide at most, padding 16/8/10): omp's composer with a context
+- **Dock** (bottom, 144 px narrower than the transcript's column, or full width with it, padding 16/8/10): omp's composer with a context
   meter, the model chip (`Alt+P`), thinking effort, and send/stop.
 - **Sheets** over the transcript, on a dim backdrop: pickers (agents hub, models,
   sessions: rows 32 px, cards 48 px, fact columns with heads, tree guides, a side preview)

@@ -58,6 +58,9 @@ interactive shell's PATH. [RECIPE.md](RECIPE.md) describes it for an agent to re
   inline code to copy it. Right-click selected text for **Reply with Selection**.
 - **Run:** a shell code block in an answer has a Run button. It runs the block at once, as
   you, in the session's folder, and shows the output below; Stop ends it.
+- **Chat width:** the palette's **omp (native): chat width normal**, **wide** or **full**, as
+  Tern's setting: an 880 px column, 1000 px, or the pane's width. It is one choice for every
+  session, kept across restarts.
 - **Mouse:** right-click a turn for its menu; drag an ask card right, left or up to answer
   it; drop files to paste their paths.
 - **Agents list:** each session is an agent in Herdr's list with its status, and the
