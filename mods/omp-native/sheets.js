@@ -50,9 +50,11 @@ function search(R, p, placeholder) {
   return h_flex().flex_1().min_w(0).h(32).px(10).gap(6).items_center().rounded(8).bg(t.hover).border_1().border_color(t.border)
     .text_size(14).overflow_hidden().role("search_input").accessibility_label(placeholder ?? p.placeholder ?? `Search ${p.noun ?? ""}`)
     .child(R.icon("search", t.muted, 13))
-    .when(!text, (el) => el.child(caret).child(div().text_color(t.muted).truncate().child(placeholder ?? p.placeholder ?? `Search ${p.noun ?? ""}…`)))
-    .when(!!text, (el) => el.child(div().flex_none().whitespace_nowrap().child(text.slice(0, cur).replace(/ /g, "\u00a0"))).child(caret)
-      .child(div().flex_shrink(1).min_w(0).truncate().child(text.slice(cur))));
+    .when(!text, (el) => el.child(h_flex().flex_1().min_w(0).items_center().overflow_hidden().child(caret).child(div().pl(2).text_color(t.muted).truncate().child(placeholder ?? p.placeholder ?? `Search ${p.noun ?? ""}…`))))
+    .when(!!text, (el) => el.child(h_flex().flex_1().min_w(0).items_center().overflow_hidden()
+      .child(div().flex_none().whitespace_nowrap().child(text.slice(0, cur).replace(/ /g, "\u00a0")))
+      .child(caret)
+      .child(div().flex_shrink(1).min_w(0).truncate().child(text.slice(cur)))));
 }
 
 function actionBar(R, n, actions, emit) {
@@ -88,7 +90,9 @@ export function drawPicker(n, R, env) {
   const t = R.t;
   const p = n.p;
   const emit = (ev) => env.emit(ev);
-  const rows = pickerRows(p);
+  const rawRows = pickerRows(p);
+  const flowUp = p.flow === "up";
+  const rows = flowUp ? [...rawRows].reverse() : rawRows;
   const cards = p.layout === "cards";
   const current = new Set(p.current ?? []);
   // Narrow sheets keep the higher-priority fact columns only.
@@ -184,7 +188,7 @@ export function drawPicker(n, R, env) {
   const totalItems = items.length;
   const row = (r, i) => {
     if (r.group) {
-      return h_flex().id(`pg-${i}`).h(GROUP_ROW).items_end().px(12).pb(4).gap(6).text_size(11.5).text_color(t.muted)
+      return h_flex().id(`pg-${i}`).flex_none().h(GROUP_ROW).min_h(GROUP_ROW).items_end().px(12).pb(4).gap(6).text_size(11.5).text_color(t.muted)
         .child(R.text(r.group.label ?? r.group.group, { size: 11.5, nowrap: true }).text_color(t.muted))
         .when(r.group.count != null, (el) => el.child(div().font_family(R.e.mono).child(String(r.group.count))));
     }
@@ -214,8 +218,7 @@ export function drawPicker(n, R, env) {
         .when(it.detail != null && cards, (el) => el.child(R.text(it.detail, { size: 12, nowrap: true }).text_color(t.muted))))
       .when(it.detail != null && !cards, (el) => el.child(div().flex_1().min_w(0).overflow_hidden()
         .child(R.text(it.detail, { size: 12, nowrap: true }).text_color(t.muted))));
-    // flex_none: a clipped row has no minimum height, so a long list would squash its rows.
-    return h_flex().id(`pi-${it.id}`).relative().flex_none().h(rowH).mx(6).px(8).gap(10).items_center().rounded(7).min_w(0).overflow_hidden()
+    return h_flex().id(`pi-${it.id}`).flex_none().relative().h(rowH).min_h(rowH).mx(6).px(8).gap(10).items_center().rounded(7).min_w(0).overflow_hidden()
       .role("list_box_option").aria_selected(sel).when(sel, (el) => el.aria_active_descendant())
       .disabled(off)
       .when(sel, (el) => el.bg(t.line3).child(div().absolute().left(0).top(4).bottom(4).w(2).rounded(1).bg(t.accent)))
@@ -227,19 +230,10 @@ export function drawPicker(n, R, env) {
       .children(cols.map((c) => fact(c, it.facts?.[c.id])))
       .when(!off, (el) => el.on_click((e, cx) => { cx.stop_propagation(); emit({ ev: e.click_count >= 2 ? "activate" : "select", id: n.id, item: it.id }); }));
   };
-  // A window of rows around the selection (the program moves the selection with
-  // its keys); plain layout, so it needs no definite height.
-  const SPAN = 120;
-  const from = Math.max(0, Math.min(rows.length - SPAN, (selIndex < 0 ? 0 : selIndex) - SPAN / 2));
-  const windowed = rows.slice(from, from + SPAN);
-  // The list's item index of the selection: rows before it are the header and "N above".
-  env.pickerSelected(n.id, selIndex - from + (from > 0 ? 1 : 0) + (heads ? 1 : 0), p.selected);
+  env.pickerSelected(n.id, selIndex, p.selected, rows.length);
   const list = rows.length
     ? v_flex().id(`pl-${n.id}`).flex_1().min_h(0).overflow_y_scroll().track_scroll(env.pickerScroll).role("list_box")
-      .when(!!heads, (el) => el.child(heads))
-      .when(from > 0, (el) => el.child(div().px(14).py(4).text_size(11.5).text_color(t.muted).child(`${from} above`)))
-      .children(windowed.map((r, k) => row(r, from + k)))
-      .when(from + SPAN < rows.length, (el) => el.child(div().px(14).py(4).text_size(11.5).text_color(t.muted).child(`${rows.length - from - SPAN} more`)))
+      .children(rows.map((r, k) => row(r, k)))
     : v_flex().flex_1().items_center().justify_center().gap(10).text_color(t.muted).text_size(13)
       .child(p.state === "loading" ? div().frames(["◜", "◠", "◝", "◞", "◡", "◟"], 90) : div())
       .child(R.text(p.message ?? p.empty ?? (p.query ? `No ${p.noun ?? "items"} match “${p.query}”` : `No ${p.noun ?? "items"}`), { size: 13 }).text_color(t.muted));
@@ -300,23 +294,27 @@ export function drawPicker(n, R, env) {
   const count = p.total != null
     ? (totalItems === p.total ? `${totalItems} ${p.noun ?? "items"}` : `${totalItems} of ${p.total.toLocaleString?.() ?? p.total}`)
     : null;
+  const searchBar = h_flex().gap(12).items_center().px(16).py(flowUp ? 8 : 12)
+    .when(!flowUp, (el) => el.border_b(1).border_color(t.border))
+    .when(flowUp, (el) => el.border_t(1).border_color(t.border))
+    .when(!!p.icon, (el) => el.child(R.icon(p.icon, t.muted, 15)))
+    .when(!!p.title, (el) => el.child(v_flex().flex_none().max_w(320).gap(1)
+      .child(div().text_size(15).font_semibold().truncate().child(p.title))
+      .when(p.subtitle != null, (x) => x.child(R.text(p.subtitle, { size: 12, nowrap: true }).text_color(t.muted)))))
+    .when(!!p.title && p.query !== null, (el) => el.child(div().w(1).h(20).bg(t.border)))
+    .child(search(R, p))
+    .when(!!count, (el) => el.child(div().flex_none().font_family(R.e.mono).text_size(11.5).text_color(t.muted).child(count)));
   return v_flex().id(`pk-${n.id}`).size_full().min_w(0).bg(t.sheetBg ?? t.popover ?? t.surface).rounded(14).border_1().border_color(t.line4).shadow_lg().overflow_hidden()
     .role("dialog").accessibility_label(String(p.title ?? p.noun ?? "Picker"))
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-    .child(h_flex().gap(12).items_center().px(16).py(12).border_b(1).border_color(t.border)
-      .when(!!p.icon, (el) => el.child(R.icon(p.icon, t.muted, 15)))
-      .when(!!p.title, (el) => el.child(v_flex().flex_none().max_w(320).gap(1)
-        .child(div().text_size(15).font_semibold().truncate().child(p.title))
-        .when(p.subtitle != null, (x) => x.child(R.text(p.subtitle, { size: 12, nowrap: true }).text_color(t.muted)))))
-      .when(!!p.title && p.query !== null, (el) => el.child(div().w(1).h(20).bg(t.border)))
-      .child(search(R, p))
-      .when(!!count, (el) => el.child(div().flex_none().font_family(R.e.mono).text_size(11.5).text_color(t.muted).child(count))))
+    .when(!flowUp, (el) => el.child(searchBar))
     .when(!!tabs, (el) => el.child(tabs))
     .child(h_flex().flex_1().min_h(0).items_stretch()
       .when(!!scopes, (el) => el.child(scopes))
-      .child(v_flex().flex_1().min_w(0).py(4).child(list))
+      .child(v_flex().flex_1().min_w(0).py(4).when(!!heads, (el) => el.child(heads)).child(list))
       .when(side && p.preview !== "below", (el) => el.child(v_flex().flex_none().w("34%").max_w(360).border_l(1).border_color(t.border).child(previewEl))))
     .when(side && p.preview === "below", (el) => el.child(v_flex().flex_none().max_h("40%").border_t(1).border_color(t.border).child(previewEl)))
+    .when(flowUp, (el) => el.child(searchBar))
     .when(!!strip, (el) => el.child(strip))
     .when(!!confirm, (el) => el.child(confirm))
     .when(!!p.actions?.length, (el) => el.child(actionBar(R, n, p.actions, emit)));
@@ -360,7 +358,7 @@ export function drawPrefs(n, R, env) {
   const t = R.t;
   const p = n.p;
   const emit = (ev) => env.emit({ id: n.id, ...ev });
-  const pages = v_flex().flex_none().w(168).py(8).gap(1).border_r(1).border_color(t.border).overflow_y_scroll()
+  const pages = v_flex().id(`pf-pages-${n.id}`).flex_none().w(168).py(8).gap(1).border_r(1).border_color(t.border).overflow_y_scroll()
     .children((p.pages ?? []).map((pg) => {
       const on = pg.id === p.page;
       return h_flex().id(`pp-${pg.id}`).mx(6).px(8).h(28).gap(8).items_center().rounded(6).text_size(13)
@@ -400,16 +398,20 @@ export function drawPrefs(n, R, env) {
         }
         const cur = opts.find((o) => o.value === c.value);
         if (editing) {
-          return v_flex().flex_none().min_w(200).max_h(240).overflow_y_scroll().rounded(8).border_1().border_color(t.border).p(4).role("list_box")
-            .children(opts.map((o) => {
-              const on = o.value === (editing.option ?? c.value);
-              return h_flex().id(`om-${row.id}-${o.value}`).px(8).h(26).items_center().rounded(5).text_size(12.5).cursor_pointer()
-                .role("list_box_option").aria_selected(on)
-                .when(on, (el) => el.bg(t.selected ?? t.hover))
-                .hover((s) => s.bg(on ? t.selected ?? t.hover : t.hover))
-                .on_click((_e, cx) => { cx.stop_propagation(); emit({ ev: "change", item: row.id, value: o.value }); })
-                .child(div().flex_1().child(o.label)).when(!!o.detail, (el) => el.child(div().text_color(t.muted).child(o.detail)));
-            }));
+          // Wrapper stops wheel propagation after the inner list scrolls (Herdr settings pattern),
+          // so scrolling the open menu does not also scroll the prefs page behind it.
+          return div().flex_none().rounded(8).border_1().border_color(t.border).bg(t.background)
+            .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+            .child(v_flex().id(`cm-${row.id}`).min_w(200).max_h(240).overflow_y_scroll().p(4).role("list_box")
+              .children(opts.map((o) => {
+                const on = o.value === (editing.option ?? c.value);
+                return h_flex().id(`om-${row.id}-${o.value}`).px(8).h(26).items_center().rounded(5).text_size(12.5).cursor_pointer()
+                  .role("list_box_option").aria_selected(on)
+                  .when(on, (el) => el.bg(t.selected ?? t.hover))
+                  .hover((s) => s.bg(on ? t.selected ?? t.hover : t.hover))
+                  .on_click((_e, cx) => { cx.stop_propagation(); emit({ ev: "change", item: row.id, value: o.value }); })
+                  .child(div().flex_1().child(o.label)).when(!!o.detail, (el) => el.child(div().text_color(t.muted).child(o.detail)));
+              })));
         }
         return h_flex().id(`ch-${row.id}`).flex_none().gap(6).px(10).h(26).items_center().rounded(6).border_1().border_color(t.border).text_size(12.5)
           .role("button").accessibility_label(String(row.label ?? row.id)).disabled(off)
@@ -439,14 +441,17 @@ export function drawPrefs(n, R, env) {
       }
       case "text": {
         const v = editing ? editing.draft ?? c.value : c.value;
-        const shown = c.secret && !editing ? "•".repeat(Math.min(12, String(v ?? "").length)) : String(v ?? "");
-        return div().id(`tx-${row.id}`).flex_none().min_w(160).max_w(320).px(8).h(26).flex().items_center().rounded(6).border_1()
-          .border_color(editing ? t.accent : t.border).text_size(12.5).truncate().disabled(off)
+        const raw = String(v ?? "");
+        const shown = c.secret ? "•".repeat(Math.min(editing ? 24 : 12, raw.length)) : raw;
+        const caret = editing ? div().flex_none().w(1.5).h(14).bg(t.accent).rounded(1).loop("opacity", { from: 0.15, to: 1, period: 1000 }) : null;
+        return h_flex().id(`tx-${row.id}`).flex_none().min_w(160).max_w(320).px(8).h(26).items_center().rounded(6).border_1()
+          .border_color(editing ? t.accent : t.border).text_size(12.5).overflow_hidden().disabled(off)
           .when(!!c.mono, (el) => el.font_family(R.e.mono))
           .when(off, (el) => el.cursor_not_allowed())
           .when(!off, (el) => el.cursor_text().hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); emit({ ev: "action", act: "edit", value: row.id }); }))
-          .child(shown || (c.placeholder ?? ""));
+          .child(div().truncate().child(shown || (editing ? "" : (c.placeholder ?? ""))))
+          .when(!!caret, (el) => el.child(caret));
       }
       case "keys":
         return h_flex().flex_none().gap(6).children((c.keys ?? []).map((ks, i) => R.keycaps(ks).id(`ks-${row.id}-${i}`)));
@@ -473,7 +478,7 @@ export function drawPrefs(n, R, env) {
         return div();
     }
   };
-  const sections = v_flex().flex_1().min_w(0).p(18).gap(18).overflow_y_scroll()
+  const sections = v_flex().id(`pf-sec-${n.id}`).flex_1().min_w(0).p(18).gap(18).overflow_y_scroll()
     .when(!!p.lead, (el) => el.child(div().text_size(13).text_color(t.muted).child(p.lead)))
     .children((p.sections ?? []).map((sec) => v_flex().id(`psec-${sec.id}`).gap(2)
       .child(div().pb(4).text_size(12.5).font_semibold().text_color(t.secondary).child(sec.title))

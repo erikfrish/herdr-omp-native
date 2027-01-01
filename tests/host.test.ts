@@ -58,6 +58,7 @@ test("the host answers the probe, mirrors frames, stores blobs and carries keys 
   // The chunked first frame arrived whole and was acknowledged (the fake echoes the ack).
   await until(() => texts().some((t) => t.length === 70000), "the chunked frame");
   await until(() => texts().includes("ev:ack:1"), "the ack echo");
+  await until(() => texts().some((t) => t.startsWith("caps:") && t.includes("aside")), "the aside capability");
   // The blob is a file named by its content hash; its program-side id maps to it too.
   const file = await until(() => blobs.get("deadbeef"), "the blob");
   expect(fs.readFileSync(file, "utf8")).toBe("PNGDATA");
@@ -135,4 +136,40 @@ test("a switch to a light theme reaches the program as one TSP theme event", asy
   await until(() => s.got.includes('key:\\"q\\"'), "a later key, so a second theme event would have arrived");
   expect(s.got.split("ev:theme:").length - 1).toBe(1);
   sock.end();
+}, 30000);
+
+test("host broadcasts omp_theme live when config.yml changes", async () => {
+  const homeDir = path.join(dir, "omp-home");
+  const agentDir = path.join(homeDir, ".omp", "agent");
+  const themesDir = path.join(agentDir, "themes");
+  fs.mkdirSync(themesDir, { recursive: true });
+  fs.writeFileSync(path.join(themesDir, "t1.json"), JSON.stringify({ colors: { accent: "#112233" } }));
+  fs.writeFileSync(path.join(themesDir, "t2.json"), JSON.stringify({ colors: { accent: "#445566" } }));
+  fs.writeFileSync(path.join(agentDir, "config.yml"), "theme:\n  dark: t1\n  light: t1\n");
+  const themeState = path.join(dir, "theme-state.json");
+  const themeHost = Bun.spawn([
+    "bun", path.join(import.meta.dir, "../mods/omp-native/host.ts"),
+    "--state", themeState, "--blobs", path.join(dir, "theme-blobs"),
+    "--", "bun", path.join(import.meta.dir, "fake-tsp.ts"),
+  ], { stdout: "ignore", stderr: "inherit", env: { ...process.env, OMP_NATIVE_HOME: homeDir } });
+  try {
+    const st = await until(() => fs.existsSync(themeState) && JSON.parse(fs.readFileSync(themeState, "utf8")), "theme host state");
+    const s = { got: "" };
+    const sock = await Bun.connect({
+      hostname: "127.0.0.1",
+      port: st.port,
+      socket: {
+        open(k) { k.write(`${JSON.stringify({ t: "auth", token: st.token })}\n`); },
+        data(_k, b) { s.got += Buffer.from(b).toString("utf8"); },
+      },
+    });
+    await until(() => s.got.includes('"t":"snap"'), "initial snap");
+    expect(s.got).toContain("#112233");
+    fs.writeFileSync(path.join(agentDir, "config.yml"), "theme:\n  dark: t2\n  light: t1\n");
+    await until(() => s.got.includes('"t":"omp_theme"') && s.got.includes("#445566"), "live omp_theme broadcast", 8000);
+    sock.end();
+  } finally {
+    themeHost.kill();
+    await themeHost.exited;
+  }
 }, 30000);

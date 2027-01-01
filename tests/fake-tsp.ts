@@ -41,6 +41,7 @@ process.stdin.on("data", (d) => {
       const json = JSON.stringify({ sf: "s1", s: ++seq, ops: [["add", "main", "s1", null, { id: "main", k: "col", c: [{ id: "big", k: "text", p: { text: big } }] }]] });
       const half = Math.floor(json.length / 2);
       out(`\x1b_tsp;f;c=7;m=1;${json.slice(0, half)}\x1b\\\x1b_tsp;f;c=7;${json.slice(half)}\x1b\\`);
+      frame([["add", "caps", "main", null, { id: "caps", k: "text", p: { text: `caps:${(body.features ?? []).join(",")}` } }]]);
       out(`\x1b_tsp;b;id=deadbeef;mime=image/png;${Buffer.from("PNGDATA").toString("base64")}\x1b\\`);
     } else if (verb === "e" && !(body.ev === "ack" && body.s > 1)) {
       // Echo every event but later acks (echoing those would ack-loop forever).

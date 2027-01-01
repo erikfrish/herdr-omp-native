@@ -78,7 +78,7 @@ const KINDS = [
   "progress", "rate", "list", "item", "tabs", "editor", "input", "button", "status", "seg", "overlay",
   "toast", "rows", "picker", "prefs", "tool", "checklist", "agent", "meter", "effort",
 ];
-const FEATURES = ["blobs", "dock", "adopt", "scroll"];
+const FEATURES = ["blobs", "dock", "adopt", "scroll", "aside"];
 
 function record(dir: string, what: unknown) {
   if (!recordPath) return;
@@ -155,7 +155,42 @@ function ompThemes(): { dark: OmpTheme | null; light: OmpTheme | null } {
   return { dark: loadOmpTheme(dark) ?? loadOmpTheme("dark"), light: loadOmpTheme(light) ?? loadOmpTheme("light") };
 }
 
-const ompTheme = ompThemes();
+let ompTheme = ompThemes();
+let ompThemeKey = JSON.stringify(ompTheme);
+let themeReloadTimer: ReturnType<typeof setTimeout> | null = null;
+const themeWatchers: fs.FSWatcher[] = [];
+
+function reloadOmpTheme() {
+  const next = ompThemes();
+  const key = JSON.stringify(next);
+  if (key === ompThemeKey) return;
+  ompTheme = next;
+  ompThemeKey = key;
+  broadcast({ t: "omp_theme", ompTheme });
+}
+
+function scheduleThemeReload() {
+  if (themeReloadTimer) clearTimeout(themeReloadTimer);
+  themeReloadTimer = setTimeout(() => {
+    themeReloadTimer = null;
+    reloadOmpTheme();
+  }, 80);
+}
+
+function watchOmpTheme() {
+  const agentDir = path.join(ompHomeEarly(), ".omp", "agent");
+  for (const dir of [agentDir, path.join(agentDir, "themes")]) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      const w = fs.watch(dir, (_ev, name) => {
+        if (dir === agentDir && name && String(name) !== "config.yml") return;
+        scheduleThemeReload();
+      });
+      w.on("error", () => {});
+      themeWatchers.push(w);
+    } catch {}
+  }
+}
 
 // The view's look: dark or light and its background and text colours, which omp asks
 // for (hello's `dark`, OSC 10/11) to pick its own. `--dark 0|1` at start, `theme` from
@@ -819,6 +854,8 @@ function findSession(): string | null {
   return best?.f ?? null;
 }
 
+watchOmpTheme();
+
 const sessionTimer = setInterval(() => {
   const f = findSession();
   if (f && f !== session) {
@@ -834,6 +871,9 @@ proc.exited.then((code) => {
     broadcast({ t: "passthrough", on: false, terminal: ownTerminal });
   }
   clearInterval(sessionTimer);
+  if (themeReloadTimer) clearTimeout(themeReloadTimer);
+  for (const w of themeWatchers) { try { w.close(); } catch {} }
+  themeWatchers.length = 0;
   broadcast({ t: "exit", code: exited });
   try {
     if (statePath) fs.unlinkSync(statePath);

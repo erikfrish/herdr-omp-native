@@ -526,6 +526,11 @@ export default class OmpNative extends View {
         this.blobs.set(m.id, m.path);
         if (m.size) (this.blobSizes ??= new Map()).set(m.id, m.size);
         return;
+      case "omp_theme":
+        this.ompTheme = m.ompTheme ?? null;
+        this.themeKey = null;
+        this.redrawEntries();
+        return;
       case "title":
         this.title = m.title;
         this.nameTab();
@@ -583,6 +588,14 @@ export default class OmpNative extends View {
       this.entries.delete(id);
       this.heights.delete(id);
       this.mountedAt.delete(id);
+    }
+  }
+
+  /** Immediately repaints the mounted retained entries. */
+  redrawEntries() {
+    this.entryTick = (this.entryTick ?? 0) + 1;
+    for (const [id, e] of this.entries ?? []) {
+      if (!this.drawn || this.drawn.has(id)) e.entity.set_props({ key: `${this.id}:${id}`, rev: e.rev, tick: this.entryTick });
     }
   }
 
@@ -767,11 +780,21 @@ export default class OmpNative extends View {
     }
   }
 
+  /** A modal sheet (picker, prefs, non-caret overlay) is open over the view. */
+  sheetOpen(doc) {
+    const layer = doc?.region("layer");
+    return (layer?.c ?? []).some((c) => !c.p.hidden && (
+      (c.k === "picker" && c.p.modal !== false && !(c.p.anchor && typeof c.p.anchor === "object" && c.p.anchor.caret)) ||
+      c.k === "prefs" ||
+      (c.k === "overlay" && !(c.p.anchor && typeof c.p.anchor === "object" && c.p.anchor.caret))
+    ));
+  }
+
   /** The view takes the keyboard: into the composer while omp's focus is there, else the
    *  view itself (pickers, forms and other surfaces read keys through it). */
   takeKeyboard() {
     const sf = this.active();
-    if (this.composer?.id && sf?.doc.focus === this.composer.id) this.composer.focus();
+    if (this.composer?.id && sf?.doc.focus === this.composer.id && !this.sheetOpen(sf.doc)) this.composer.focus();
     else this.fh.focus();
   }
 
@@ -783,7 +806,7 @@ export default class OmpNative extends View {
     const node = composerNode(sf.doc);
     if (!node) return;
     this.composer.sync(node);
-    const mine = sf.doc.focus === node.id;
+    const mine = sf.doc.focus === node.id && !this.sheetOpen(sf.doc);
     // The text area reports no focus of its own: in this pane and not in the view's handle,
     // the keyboard is in it.
     const inComposer = focused()?.pane === this.pane && !this.fh.is_focused();
@@ -791,10 +814,11 @@ export default class OmpNative extends View {
     else if (!inComposer && mine && this.fh.is_focused()) this.composer.focus();
   }
 
-  /** omp's completion list is open over the composer (Up, Down, Tab and Enter are its). */
+  /** omp's completion list (overlay or non-modal caret picker) is open over the composer
+   *  (Up, Down, Tab and Enter are its, while typing still goes to the composer). */
   completionOpen() {
     const layer = this.active()?.doc.region("layer");
-    return (layer?.c ?? []).some((c) => !c.p.hidden && c.k === "overlay" && c.p.anchor && typeof c.p.anchor === "object" && c.p.anchor.caret);
+    return (layer?.c ?? []).some((c) => !c.p.hidden && (c.k === "overlay" || c.k === "picker") && c.p.anchor && typeof c.p.anchor === "object" && c.p.anchor.caret);
   }
 
   /** Keys in the composer that go to omp; the rest are the text area's. */
@@ -1015,11 +1039,36 @@ export default class OmpNative extends View {
       if (this.phase === "exited" && e.key === "enter") this.restart(cx);
       return;
     }
-    if (this.menu && e.key === "escape") {
-      this.menu = null;
-      cx.stop_propagation();
-      cx.notify();
-      return;
+    if (this.menu) {
+      const k = chordKey(e);
+      const actionable = this.menu.items.filter((it) => it !== "-");
+      if (k === "escape") {
+        this.menu = null;
+        cx.stop_propagation();
+        cx.notify();
+        return;
+      }
+      if ((k === "up" || k === "down") && actionable.length) {
+        const cur = this.menu.sel ?? 0;
+        this.menu.sel = (cur + (k === "down" ? 1 : -1) + actionable.length) % actionable.length;
+        cx.stop_propagation();
+        cx.notify();
+        return;
+      }
+      if (k === "enter" && actionable.length) {
+        const it = actionable[this.menu.sel ?? 0];
+        const o = typeof it === "string" ? { id: it } : it;
+        const sf = this.surfaces.get(this.menu.sf) ?? this.active();
+        const node = this.menu.node;
+        this.menu = null;
+        if (o.id === "switch-view") {
+          const tab = panes().find(p => p.pane === this.pane)?.tab;
+          if (tab) openOverlay({ mod: MOD, kind: "dialog", modal: true, width: 280, height: 84, props: { switchTab: tab, pane: this.pane } });
+        } else if (sf) new Renderer(this.env(sf, withPalette(theme(), this.ompTheme))).run(node, o.id, e, cx);
+        cx.stop_propagation();
+        cx.notify();
+        return;
+      }
     }
     // The native composer has the keyboard (a key here with the view's own handle unfocused
     // comes from inside it): what a text field does stays its own, the key goes on to it;
@@ -1035,7 +1084,7 @@ export default class OmpNative extends View {
       const id = sf?.doc.focus;
       const node = id ? sf.doc.get(id) : null;
       const len = String(node?.p.text ?? "").length;
-      if (node && ["editor", "input"].includes(node.k) && len > 0) {
+      if (node && ["editor", "input"].includes(node.k) && !node.p.readonly && len > 0) {
         this.edSel = { id, from: 0, to: len, len };
         cx.stop_propagation();
         cx.notify();
@@ -1104,7 +1153,7 @@ export default class OmpNative extends View {
     const sf = this.active();
     const node = sf?.doc.get(sel.id);
     const text = String(node?.p.text ?? "");
-    if (!node || text.length !== sel.len) {
+    if (!node || sf?.doc.focus !== sel.id || node.p.readonly || text.length !== sel.len) {
       this.edSel = null;
       return false;
     }
@@ -1127,6 +1176,11 @@ export default class OmpNative extends View {
     // Ctrl+V (or Ctrl+Shift+V) over a selection: it goes, then the paste goes on as usual
     // at the caret it leaves (the edit and the paste reach omp in that order).
     if (m.control && !m.alt && key === "v") {
+      if (m.shift) {
+        const clip = cx.read_from_clipboard();
+        if (!clip) { cx.stop_propagation(); return true; }
+        return replace(clip);
+      }
       this.emit(sf, { ev: "edit", id: sel.id, from: sel.from, to: sel.to, text: "", cursor: sel.from, len: text.length });
       this.edSel = null;
       return false;
@@ -1281,10 +1335,11 @@ export default class OmpNative extends View {
     return {
       emit: (ev) => R.e.emit(ev),
       pickerScroll: this.pickerScroll,
-      pickerSelected: (id, index, item) => {
+      pickerSelected: (id, index, item, total) => {
         if (index < 0) return;
-        if (this.pickerSel.get(id) !== item) {
-          this.pickerSel.set(id, item);
+        const key = `${item ?? ""}\u0000${index}\u0000${total ?? 0}`;
+        if (this.pickerSel.get(id) !== key) {
+          this.pickerSel.set(id, key);
           this.pickerScroll.scroll_to_item(index);
         }
       },
@@ -1337,7 +1392,8 @@ export default class OmpNative extends View {
       // Files dropped from outside go to omp as their paths, pasted as a terminal does
       // (omp attaches an image path it is given).
       .on_drop((e, cx) => {
-        if (this.phase !== "live" || !e.paths?.length) return;
+        const sf = this.active();
+        if (this.phase !== "live" || !e.paths?.length || !sf || sf.doc.suspended || this.sheetOpen(sf.doc)) return;
         const quote = (p) => (/[\s'"\\]/.test(p) ? `'${p.replace(/'/g, "'\\''")}'` : p);
         this.send({ t: "in", data: pasteBytes(e.paths.map(quote).join(" ")) });
         this.takeKeyboard();
@@ -1351,7 +1407,19 @@ export default class OmpNative extends View {
       root = root.on_action(action, (_e, cx) => {
         cx.stop_propagation();
         if (this.phase !== "live") return;
-        if (bytes == null) return void this.pageTranscript(action === "omp_native_pageup", cx);
+        if (this.menu) return;
+        if (bytes === "\x03" && this.liveSelection()) {
+          cx.write_to_clipboard(this.selection.text);
+          return;
+        }
+        if (bytes == null) {
+          const up = action === "omp_native_pageup";
+          if (!this.pageTranscript(up, cx)) {
+            const pg = keyBytes({ key: up ? "pageup" : "pagedown", modifiers: {} }, this.kitty);
+            if (pg) this.send({ t: "in", data: pg });
+          }
+          return;
+        }
         // Esc in omp's kitty mode is CSI 27 u, as the key handler sends it.
         this.send({ t: "in", data: action === "omp_native_escape" ? keyBytes({ key: "escape", modifiers: {} }, this.kitty) : bytes });
         // Enter sends the draft (unless it picks a completion): typing on starts the next one,
@@ -1376,9 +1444,14 @@ export default class OmpNative extends View {
     const main = doc.region("main");
     const dock = doc.region("dock");
     const layer = doc.region("layer");
-    // Toasts float above the dock rather than flow with the transcript; a `ttl` ends them.
-    const toasts = (main?.c ?? []).filter((c) => c.k === "toast" && !c.p.hidden && !(c.p.ttl && env.now - c.seen > c.p.ttl) && !this.closedToasts.has(`${c.id}\u0000${c.p.text ?? ""}`));
-    if (toasts.some((c) => c.p.ttl)) env.ticking = true;
+    // Toasts float above the dock rather than flow with the transcript; default TTL matches Tern (2.2s success, 5.2s other).
+    const toastAlive = (c) => {
+      if (this.closedToasts.has(`${c.id}\u0000${c.p.text ?? ""}`)) return false;
+      const ttl = c.p.ttl ?? (c.p.tone === "success" ? 2200 : c.p.actions?.length ? 6000 : 5200);
+      return ttl <= 0 || env.now - c.seen <= ttl;
+    };
+    const toasts = (main?.c ?? []).filter((c) => c.k === "toast" && !c.p.hidden && toastAlive(c));
+    if (toasts.length > 0) env.ticking = true;
     // An assistant turn whose only content was thinking or tool calls (shown as their own
     // entries) arrives as an empty column: drawn, each would add one more 20 px gap.
     const empty = (c) => (c.k === "col" || c.k === "row") && !c.c.some((k) => !k.p.hidden);
@@ -1532,16 +1605,22 @@ export default class OmpNative extends View {
     // dialogs float over everything.
     const floating = [];
     const docked = [];
+    const activePickers = new Set();
     let aside = null;
     for (const c of layer?.c ?? []) {
-      if (c.p.hidden || (c.k === "toast" && this.closedToasts.has(`${c.id}\u0000${c.p.text ?? ""}`))) continue;
+      if (c.p.hidden || (c.k === "toast" && !toastAlive(c))) continue;
+      if (c.k === "toast") env.ticking = true;
+      if (c.k === "picker") activePickers.add(c.id);
       // A settings sheet docks beside the session (Tern's aside): the transcript stays usable.
       if (c.k === "prefs" && c.p.size !== "screen" && !aside && (this.size?.width ?? 0) / (Number(settings().zoom) || 1) >= 1000) {
         aside = c;
         continue;
       }
-      if (c.k === "overlay" && c.p.anchor && typeof c.p.anchor === "object" && c.p.anchor.caret) docked.push(c);
+      if ((c.k === "overlay" || c.k === "picker") && c.p.anchor && typeof c.p.anchor === "object" && c.p.anchor.caret) docked.push(c);
       else floating.push(c);
+    }
+    for (const id of this.pickerSel.keys()) {
+      if (!activePickers.has(id)) this.pickerSel.delete(id);
     }
     // omp's status rows above the composer (the working line, the HUD pills) come and go with
     // every turn: in the dock they changed its height, and the transcript above jumped by it.
@@ -1557,7 +1636,13 @@ export default class OmpNative extends View {
           this.dockH = h;
         })
         .child(v_flex().w_full().max_w(DOCK_W).min_w(0).gap(6)
-          .children(docked.map((c) => div().w_full().max_h(320).child(R.node(c))))
+          .children(docked.map((c) => {
+            if (c.k !== "picker") return div().w_full().max_h(320).child(R.node(c));
+            const nRows = (c.p.order?.length ?? 0) || Object.keys(c.p.items ?? {}).length;
+            const rowH = c.p.layout === "cards" ? 48 : 32;
+            const h = Math.min(380, Math.max(120, nRows * rowH + 64));
+            return v_flex().w_full().h(h).child(R.node(c));
+          }))
           .children(dockKids.map((c) => R.node(c))))
       : null;
     // Toasts float at the bottom of the transcript, just above the composer however tall it
@@ -1576,7 +1661,9 @@ export default class OmpNative extends View {
     session = session.when(!!dockEl, (r) => r.child(dockEl));
     let el = aside
       ? root.child(h_flex().size_full().min_h(0).child(session)
-        .child(v_flex().id("aside").flex_none().w("44%").min_w(540).max_w(680).h_full().p(10).child(R.node(aside))))
+        .child(v_flex().id("aside").flex_none().w("44%").min_w(540).max_w(680).h_full().p(10)
+          .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+          .child(R.node(aside))))
       : root.child(session);
     for (const c of floating) el = el.child(this.floating(R, c, t));
     if (this.menu && this.menu.sf === sf.id) el = el.child(this.menuEl(sf, t));
@@ -1595,6 +1682,7 @@ export default class OmpNative extends View {
       // presses inside the sheet stop here and never reach the backdrop.
       return div().id(`fl-${c.id}`).absolute().inset_0().flex().items_center().justify_center().p(size === "screen" ? 0 : 28).bg("#00000033")
         .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.dismissSheet(); })
+        .on_scroll_wheel((_e, cx) => cx.stop_propagation())
         .child(v_flex().w(w).max_w("100%").h(size === "md" ? "70%" : "86%")
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .child(R.node(c)));
@@ -1605,8 +1693,8 @@ export default class OmpNative extends View {
       const w = p.size === "sm" ? 380 : p.size === "lg" ? 860 : p.size === "full" ? "100%" : 600;
       let box = div().id(`fl-${c.id}`).absolute().inset_0().flex().justify_center().p(24)
         .when(anchor === "top", (b) => b.items_start().pt(48)).when(anchor === "bottom", (b) => b.items_end().pb(140)).when(anchor === "center", (b) => b.items_center())
-        .when(!!p.modal || p.size === "full", (b) => b.bg("#00000040"));
-      return box.child(v_flex().w(w).max_w("100%").max_h("88%").child(R.node(c)));
+        .when(!!p.modal || p.size === "full", (b) => b.bg("#00000040").on_scroll_wheel((_e, cx) => cx.stop_propagation()));
+      return box.child(v_flex().w(w).max_w("100%").max_h("88%").on_scroll_wheel((_e, cx) => cx.stop_propagation()).child(R.node(c)));
     }
     return div().id(`fl-${c.id}`).absolute().inset_0().flex().items_center().justify_center().child(v_flex().max_w(COLUMN).child(R.node(c)));
   }
@@ -1629,24 +1717,32 @@ export default class OmpNative extends View {
     return div().id("menu-veil").absolute().inset_0()
       .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.menu = null; cx.notify(); })
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.menu = null; cx.notify(); })
-      .child(v_flex().id("menu").absolute().left(x).top(y).min_w(220).p(4).rounded(10).bg(t.popover ?? t.surface).border_1().border_color(t.border).shadow_lg()
+      .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .child(v_flex().id("menu").absolute().left(x).top(y).min_w(220).max_h(320).overflow_y_scroll().p(4).rounded(10).bg(t.popover ?? t.surface).border_1().border_color(t.border).shadow_lg()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .children(items.filter((it) => it !== "-").map((it, i) => {
-          const o = typeof it === "string" ? { id: it, label: it.replace(/[-_]/g, " ").replace(/^./, (c) => c.toUpperCase()) } : it;
-          return h_flex().id(`mi-${i}`).gap(8).px(10).h(28).items_center().rounded(6).text_size(13).cursor_pointer()
-            .when(!!o.danger, (el) => el.text_color(t.ansi1 ?? t.blocked)).hover((s) => s.bg(t.hover))
-            .child(div().flex_1().child(o.label ?? o.id)).when(!!o.detail, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(o.detail)))
-            .on_click((e, cx) => {
-              cx.stop_propagation();
-              const node = this.menu.node;
-              this.menu = null;
-              if (o.id === "switch-view") {
-                const tab = panes().find(p => p.pane === this.pane)?.tab;
-                if (tab) openOverlay({ mod: MOD, kind: "dialog", modal: true, width: 280, height: 84, props: { switchTab: tab, pane: this.pane } });
-              } else new Renderer(this.env(sf, t)).run(node, o.id, e, cx);
-              cx.notify();
-            });
-        })));
+        .children((() => {
+          let actIdx = 0;
+          return items.map((it, i) => {
+            if (it === "-") return div().id(`msep-${i}`).h(1).my(3).mx(6).bg(t.border);
+            const idx = actIdx++;
+            const sel = (this.menu.sel ?? 0) === idx;
+            const o = typeof it === "string" ? { id: it, label: it.replace(/[-_]/g, " ").replace(/^./, (c) => c.toUpperCase()) } : it;
+            return h_flex().id(`mi-${i}`).flex_none().gap(8).px(10).h(28).items_center().rounded(6).text_size(13).cursor_pointer()
+              .when(sel, (el) => el.bg(t.hover))
+              .when(!!o.danger, (el) => el.text_color(t.ansi1 ?? t.blocked)).hover((s) => s.bg(t.hover))
+              .child(div().flex_1().child(o.label ?? o.id)).when(!!o.detail, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(o.detail)))
+              .on_click((e, cx) => {
+                cx.stop_propagation();
+                const node = this.menu.node;
+                this.menu = null;
+                if (o.id === "switch-view") {
+                  const tab = panes().find(p => p.pane === this.pane)?.tab;
+                  if (tab) openOverlay({ mod: MOD, kind: "dialog", modal: true, width: 280, height: 84, props: { switchTab: tab, pane: this.pane } });
+                } else new Renderer(this.env(sf, t)).run(node, o.id, e, cx);
+                cx.notify();
+              });
+          });
+        })()));
   }
 
   /** omp handed its pane to a terminal program (an interactive command, $EDITOR): show its output. */
