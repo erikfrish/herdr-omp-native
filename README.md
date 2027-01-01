@@ -54,6 +54,8 @@ interactive shell's PATH. [RECIPE.md](RECIPE.md) describes it for an agent to re
   chords work on Cyrillic layouts too.
 - **Work:** consecutive tool calls and thoughts fold under one "Worked for …" row; click a
   step to open it, or the row's `+N −M` to review the files changed.
+- **Links:** click a path such as `src/foo.ts:42` in an answer to open the file, or other
+  inline code to copy it. Right-click selected text for **Reply with Selection**.
 - **Mouse:** right-click a turn for its menu; drag an ask card right, left or up to answer
   it; drop files to paste their paths.
 - **Agents list:** each session is an agent in Herdr's list with its status, and the

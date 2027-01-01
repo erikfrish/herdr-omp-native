@@ -60,7 +60,10 @@ One pane, the session view, on the theme's `background`, UI text 13 px, prose 14
   goes to omp as a terminal would send it (xterm or kitty encoding, as omp asks). Ctrl and
   Alt chords on a Cyrillic layout are sent as the QWERTY key.
 - **Mouse:** right-click a turn for omp's menu (plus Copy; Up, Down and Enter work in it). Drag a deck card right (yes),
-  left (no) or up (skip). Links open http(s) only. Files dropped on the view are pasted as
+  left (no) or up (skip). Links open http(s) only. Inline
+  code is a link too (`mdlinks.js`): a file path opens in the `file-editor` mod, or without it in
+  a read-only preview at its line; anything else is copied. With transcript text selected, the
+  menu starts with Reply with Selection, which quotes it in the composer. Files dropped on the view are pasted as
   their paths.
 - **`!` commands and `$EDITOR`:** while omp hands its pane to a terminal program, that
   program runs in a separate Herdr window showing the host's terminal; it closes when the
