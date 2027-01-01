@@ -214,7 +214,8 @@ export function drawPicker(n, R, env) {
         .when(it.detail != null && cards, (el) => el.child(R.text(it.detail, { size: 12, nowrap: true }).text_color(t.muted))))
       .when(it.detail != null && !cards, (el) => el.child(div().flex_1().min_w(0).overflow_hidden()
         .child(R.text(it.detail, { size: 12, nowrap: true }).text_color(t.muted))));
-    return h_flex().id(`pi-${it.id}`).relative().h(rowH).mx(6).px(8).gap(10).items_center().rounded(7).min_w(0).overflow_hidden()
+    // flex_none: a clipped row has no minimum height, so a long list would squash its rows.
+    return h_flex().id(`pi-${it.id}`).relative().flex_none().h(rowH).mx(6).px(8).gap(10).items_center().rounded(7).min_w(0).overflow_hidden()
       .role("list_box_option").aria_selected(sel).when(sel, (el) => el.aria_active_descendant())
       .disabled(off)
       .when(sel, (el) => el.bg(t.line3).child(div().absolute().left(0).top(4).bottom(4).w(2).rounded(1).bg(t.accent)))
