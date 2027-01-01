@@ -533,6 +533,10 @@ export default class OmpNative extends View {
         this.themeKey = null;
         this.redrawEntries();
         return;
+      case "media":
+        (this.mediaCache ??= new Map()).set(m.key, { state: m.ok ? "ok" : "err", ok: !!m.ok, path: m.path ?? null, size: m.size ?? null, reason: m.reason ?? null, abs: m.abs ?? null });
+        this.redrawEntries();
+        return;
       case "title":
         this.title = m.title;
         this.nameTab();
@@ -1280,6 +1284,18 @@ export default class OmpNative extends View {
     return svg(LOGO).size(size).flex_none().text_color(t.foreground);
   }
 
+  /** Resolves a TSP `media` node via the host (cached per path+rev). */
+  mediaOf(p, rev) {
+    const key = `${rev ?? ""}\u0000${p}`;
+    this.mediaCache ??= new Map();
+    const hit = this.mediaCache.get(key);
+    if (hit) return hit;
+    const entry = { state: "loading", ok: false };
+    this.mediaCache.set(key, entry);
+    this.send({ t: "media", key, path: p, rev });
+    return entry;
+  }
+
   /** An ```svg fence's picture, themed, as a file: `{ path, w, h, ready }`, or null when the
    *  svg is incomplete or states no size. Written once per content; entries redraw when ready. */
   svgFile(src, t) {
@@ -1362,6 +1378,7 @@ export default class OmpNative extends View {
       },
       blob: (id) => view.blobs.get(id) ?? null,
       blobSize: (id) => view.blobSizes?.get(id) ?? null,
+      media: (p, rev) => view.mediaOf(p, rev),
       logo: (size) => view.logo(size),
       focusView: () => view.takeKeyboard(),
       // omp's composer is drawn as a native text area (composer.js); other editors as words.

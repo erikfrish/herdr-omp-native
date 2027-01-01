@@ -10,6 +10,7 @@
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, HoverCard } from "gpui-base";
 import { ansiOf, parseAnsi } from "./ansi.js";
+import { chartDomain, chartSeries, chartSvg, fmtChartNum, heatLevel } from "./chart.js";
 import { plain } from "./doc.js";
 import { RECENT_STEPS, mergeReplyThoughts, nodeText } from "./work.js";
 import { linkifyMarkdown } from "./mdlinks.js";
@@ -697,10 +698,15 @@ export class Renderer {
     // `w`/`h` are the picture's own pixels (from the node, else read from the blob by the
     // host): fit them in the column, thumbnails smaller; unknown, a box the image fits into.
     const thumb = String(p.role ?? "").includes("reads");
-    // In your own bubble (540 px, 16 px padding) a picture fits the bubble, not the column.
+    // In your own bubble (540 px, 16 px padding) a picture fits the bubble, not the column;
+    // in the dock/composer, attachments stay compact thumbnails so the input field stays visible.
     let inBubble = false;
-    for (let a = n.parent; a && !inBubble; a = a.parent) inBubble = a.p?.role === "omp.user";
-    const [mw, mh] = thumb ? [360, 200] : [Math.min(inBubble ? 508 : COLUMN_W, this.e.width ?? COLUMN_W), 480];
+    let inDock = false;
+    for (let a = n.parent; a; a = a.parent) {
+      if (a.p?.role === "omp.user") inBubble = true;
+      if (a.id === "dock" || String(a.p?.role ?? "").startsWith("omp.composer")) inDock = true;
+    }
+    const [mw, mh] = inDock ? [180, 96] : thumb ? [360, 200] : [Math.min(inBubble ? 508 : COLUMN_W, this.e.width ?? COLUMN_W), 480];
     const own = !p.w || !p.h ? this.e.blobSize?.(p.blob) : null;
     const w = p.w || own?.w || mw;
     const h = p.h || own?.h || mh;
@@ -713,7 +719,34 @@ export class Renderer {
   }
 
   k_media(n) {
-    return div().text_size(12).font_family(this.e.mono).text_color(this.t.muted).child(`▧ ${n.p.path ?? ""}`);
+    const t = this.t;
+    const p = n.p;
+    const raw = String(p.path ?? "");
+    if (!raw) return div();
+    const rev = p.rev ? String(p.rev) : null;
+    const name = raw.split("/").pop() || raw;
+    const res = this.e.media?.(raw, rev);
+    const head = h_flex().h(28).px(10).gap(8).items_center().border_b(1).border_color(t.line1).text_size(12)
+      .child(div().flex_1().min_w(0).truncate().font_family(this.e.mono).text_color(t.secondary).child(name))
+      .when(!!rev, (el) => el.child(div().flex_none().px(5).rounded(4).bg(t.line1).font_family(this.e.mono).text_size(11).text_color(t.muted).child(rev)));
+    let body;
+    if (!res || res.state === "loading") {
+      body = div().px(12).py(16).text_size(12).text_color(t.dim).child("Loading preview…");
+    } else if (res.ok && res.path) {
+      const maxLines = /^(\d+)lines$/.exec(String(p.max?.h ?? ""))?.[1];
+      const mh = maxLines ? Math.max(64, Number(maxLines) * 18) : 360;
+      const mw = Math.min(COLUMN_W - 24, this.e.width ?? COLUMN_W);
+      const w = res.size?.w || mw;
+      const h = res.size?.h || mh;
+      const k = Math.min(1, mw / w, mh / h);
+      body = div().p(8).flex().justify_center().child(image(res.path).rounded(4).w(Math.round(w * k)).h(Math.round(h * k)));
+    } else {
+      body = h_flex().px(12).py(10).gap(8).items_center().text_size(12).text_color(t.dim)
+        .child(div().child("▧"))
+        .child(div().text_color(t.muted).child(res.reason || "No preview"))
+        .child(div().flex_1().min_w(0).truncate().font_family(this.e.mono).child(raw));
+    }
+    return this.act(n, v_flex().id(`med-${n.id}`).w_full().min_w(0).rounded(8).bg(t.codeFill).border_1().border_color(t.line2).overflow_hidden().child(head).child(body));
   }
 
   k_kv(n) {
@@ -1159,6 +1192,94 @@ export class Renderer {
       .when(p.total != null, (el) => el.child(this.text(p.total, { size: 11.5, nowrap: true }).text_color(t.dim))));
   }
 
+  k_chart(n) {
+    const t = this.t;
+    const p = n.p;
+    const kind = ["bars", "spark", "line", "area", "donut", "scatter", "heatmap"].includes(p.kind) ? p.kind : "heatmap";
+    const size = p.size === "sm" ? "sm" : p.size === "lg" ? "lg" : "md";
+    const baseColor = p.token ? this.tone(p.token, t.accent) : t.accent;
+    const sum = p.summary != null ? div().pt(4).text_size(11.5).text_color(t.dim).child(this.text(p.summary, { size: 11.5 })) : null;
+    let body;
+    if (kind === "heatmap") {
+      const cellPx = size === "sm" ? 8 : size === "lg" ? 13 : 11;
+      const cells = Array.isArray(p.cells) ? p.cells : [];
+      const tips = Array.isArray(p.tips) ? p.tips : [];
+      const rows = Array.isArray(p.rows) ? p.rows : [];
+      const cols = Math.max(0, ...cells.map((r) => (Array.isArray(r) ? r.length : 0)));
+      const alphas = [0, 0.25, 0.45, 0.7, 1];
+      const colLabels = new Map((Array.isArray(p.cols) ? p.cols : []).filter((c) => c && Number.isInteger(c.at) && c.label).map((c) => [c.at, String(c.label)]));
+      const rowLabels = rows.some(Boolean);
+      const grid = v_flex().gap(2).min_w(0).overflow_x_scroll()
+        .when(colLabels.size > 0, (el) => el.child(h_flex().gap(2).when(rowLabels, (r) => r.pl(32))
+          .children(Array.from({ length: cols }, (_, ci) => div().id(`hmc-${ci}`).flex_none().w(cellPx).text_size(9.5).text_color(t.dim).whitespace_nowrap().child(colLabels.get(ci) ?? "")))))
+        .children(cells.map((row, ri) => h_flex().id(`hmr-${ri}`).gap(2).items_center()
+          .when(rowLabels, (el) => el.child(div().flex_none().w(28).text_size(10).text_color(t.dim).truncate().child(String(rows[ri] ?? ""))))
+          .children(Array.from({ length: cols }, (_, ci) => {
+            const lvl = heatLevel(row?.[ci]);
+            const tip = tips?.[ri]?.[ci];
+            const bg = lvl < 0 ? null : lvl === 0 ? t.line1 : mix(baseColor, t.background, alphas[lvl]);
+            let c = div().id(`hm-${ri}-${ci}`).flex_none().w(cellPx).h(cellPx).rounded(2);
+            if (bg) c = c.bg(bg);
+            if (tip) c = c.tooltip(String(tip));
+            return c;
+          }))));
+      body = grid;
+    } else if (kind === "bars" || kind === "spark") {
+      const list = chartSeries(p);
+      const multi = list.length > 1;
+      const barH = kind === "spark" ? 16 : size === "sm" ? 34 : size === "lg" ? 120 : 68;
+      const count = Math.max(0, ...list.map((s) => s.values.length));
+      const vals = p.stacked && multi
+        ? Array.from({ length: count }, (_, i) => list.reduce((a, s) => a + Math.max(0, Number(s.values[i]?.value) || 0), 0))
+        : list.flatMap((s) => s.values.map((v) => v.value));
+      const dom = chartDomain(vals, p.marks, p.min, p.max);
+      const palette = [baseColor, t.info, t.success, t.warning, t.violet, t.error];
+      const hOf = (v) => (!dom.valid || !Number.isFinite(v) || v <= dom.min ? 1 : Math.max(1, Math.round(Math.min(1, (v - dom.min) / (dom.max - dom.min)) * barH)));
+      const labels = Array.isArray(p.labels) ? p.labels : (!multi ? list[0].values.map((v) => v.label ?? "") : []);
+      const hasLbl = kind === "bars" && labels.some(Boolean);
+      const cellW = kind === "spark" ? 4 : hasLbl ? 64 : 24; // a label is as wide as its bar
+      const plot = h_flex().id(`chb-${n.id}`).w_full().min_w(0).h(barH).gap(kind === "spark" ? 1 : 3).items_end()
+        .children(Array.from({ length: count }, (_, i) => {
+          if (!multi) {
+            const pt = list[0].values[i] ?? {};
+            const c = pt.tone ? this.tone(pt.tone) : baseColor;
+            const tip = pt.title ?? (pt.label != null ? `${pt.label}: ${fmtChartNum(pt.value, p.unit)}` : (Number.isFinite(pt.value) ? fmtChartNum(pt.value, p.unit) : ""));
+            let b = div().id(`b-${i}`).flex_1().min_w(2).max_w(cellW).h(hOf(pt.value)).rounded_t(kind === "spark" ? 1 : 3).bg(c);
+            if (tip) b = b.tooltip(String(tip));
+            return b;
+          }
+          if (p.stacked) {
+            return v_flex().id(`bs-${i}`).flex_1().min_w(4).max_w(cellW).justify_end()
+              .children([...list].reverse().map((s, rj) => {
+                const si = list.length - 1 - rj;
+                const v = s.values[i]?.value;
+                const c = s.token ? this.tone(s.token) : palette[si % palette.length];
+                return div().id(`bs-${i}-${si}`).w_full().h(Number.isFinite(v) && v > 0 ? hOf(v) : 0).bg(c);
+              }));
+          }
+          return h_flex().id(`bg-${i}`).flex_1().min_w(4).max_w(cellW * list.length).gap(1).items_end()
+            .children(list.map((s, si) => {
+              const v = s.values[i]?.value;
+              const c = s.token ? this.tone(s.token) : palette[si % palette.length];
+              return div().id(`bg-${i}-${si}`).flex_1().min_w(2).max_w(16).h(hOf(v)).rounded_t(2).bg(c);
+            }));
+        }));
+      body = v_flex().w_full().min_w(0).gap(3).child(plot)
+        .when(hasLbl, (el) => el.child(h_flex().w_full().gap(3).children(labels.slice(0, count).map((l, i) => div().id(`bl-${i}`).flex_1().min_w(0).max_w(multi && !p.stacked ? cellW * list.length : cellW).truncate().text_size(10).text_color(t.dim).child(String(l || ""))))));
+    } else {
+      const mw = Math.min(COLUMN_W - 24, this.e.width ?? COLUMN_W);
+      const src = chartSvg(p, mw);
+      const f = src ? this.e.svgFile?.(src) : null;
+      if (f?.ready) {
+        const k = Math.min(1, mw / f.w);
+        body = image(f.path).w(Math.round(f.w * k)).h(Math.round(f.h * k));
+      } else {
+        body = div().text_size(11.5).text_color(t.dim).child(`${kind} chart`);
+      }
+    }
+    return this.act(n, v_flex().id(`ch-${n.id}`).w_full().min_w(0).gap(2).child(body).when(!!sum, (el) => el.child(sum)));
+  }
+
   k_effort(n) {
     const lvl = String(n.p.level ?? "");
     const g = EFFORT[lvl] ?? "◌";
@@ -1351,14 +1472,6 @@ export class Renderer {
       .when(!collapsed && n.c.length > 0, (el) => el.child(v_flex().gap(6).pl(24).children(this.children(n))));
   }
 
-  k_chart(n) {
-    const series = n.p.series ?? [];
-    if (!series.length) return this.text(n.p.summary ?? "", { size: 12 });
-    const max = n.p.max ?? Math.max(...series.map((s) => s.value), 1);
-    return v_flex().gap(4).child(h_flex().items_end().gap(2).h(48).children(series.map((s, i) => div().id(`bar${i}`).w(6).h(Math.max(1, (s.value / max) * 48)).bg(this.tone(s.tone, this.t.accent)).when(!!s.title, (el) => el.tooltip(s.title)))))
-      .when(n.p.summary != null, (el) => el.child(this.text(n.p.summary, { size: 12 }).text_color(this.t.muted)));
-  }
-
   // ─── picker and prefs (data-first sheets) ────────────────────────────────
 
   k_picker(n) {
@@ -1523,12 +1636,16 @@ export class Renderer {
     const meter = n.c.find((c) => c.p.role === "omp.composer.context");
     const rest = n.c.filter((c) => c !== meter && !c.p.hidden);
     const tone = n.p.tone ? this.tone(n.p.tone, t.border) : null;
+    const hasImg = (x) => x && !x.p?.hidden && (x.k === "image" || (x.c ?? []).some(hasImg));
     return v_flex().w_full().gap(4)
       .when(!!meter && !meter.p.hidden, (el) => el.child(this.node(meter)))
       .child(v_flex().id(`cmp-${n.id}`).w_full().gap(10).px(16).pt(14).pb(10).rounded(22).bg(t.raisedFill)
         .border_1().border_color(tone ?? t.line2).shadow_md()
         .on_mouse_down("left", () => this.e.focusView())
-        .children(rest.map((c) => this.node(c))));
+        .children(rest.map((c) => hasImg(c)
+          ? h_flex().id(`cmp-att-${c.id}`).w_full().gap(8).items_center().overflow_x_scroll()
+            .children((c.c ?? []).filter((x) => !x.p?.hidden).map((x) => div().flex_none().child(this.node(x))))
+          : this.node(c))));
   }
 
   /** Ask card: 5% accent fill, a ~28% accent ring, radius 12. */

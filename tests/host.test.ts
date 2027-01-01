@@ -58,7 +58,8 @@ test("the host answers the probe, mirrors frames, stores blobs and carries keys 
   // The chunked first frame arrived whole and was acknowledged (the fake echoes the ack).
   await until(() => texts().some((t) => t.length === 70000), "the chunked frame");
   await until(() => texts().includes("ev:ack:1"), "the ack echo");
-  await until(() => texts().some((t) => t.startsWith("caps:") && t.includes("aside")), "the aside capability");
+  await until(() => texts().some((t) => t.startsWith("caps:") && t.includes("aside") && t.endsWith("|true:true")), "aside/chart/media capabilities");
+  await until(() => texts().includes("have:1"), "TERN_BLOB_DIR admission reply");
   // The blob is a file named by its content hash; its program-side id maps to it too.
   const file = await until(() => blobs.get("deadbeef"), "the blob");
   expect(fs.readFileSync(file, "utf8")).toBe("PNGDATA");

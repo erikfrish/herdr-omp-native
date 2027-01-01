@@ -26,6 +26,8 @@ One pane, the session view, on the theme's `background`, UI text 13 px, prose 14
     for 3.4s", its `+N −M` and step count. Steps are 24 px rows that open on a click; only the
     last five show until the head is clicked; the running step is drawn in full. `+N −M` opens
     a read-only review of the diffs, files on the left.
+  - Charts (`chart.js`): bars, sparks and heatmaps as elements; lines, areas, donuts and
+    scatters as themed SVG. Picture files show as a preview card, 360 px high at most.
   - Sub-agent cards: status mark (✓ `success`, ✕ `error`, spinner while running), name
     13.5 px semibold, role badge, task in `muted`, facts in mono 11.5 px
     (`43 tools · 149K tok · $1.62 · 7m 43s`); click folds and unfolds the body; while
@@ -81,9 +83,9 @@ One pane, the session view, on the theme's `background`, UI text 13 px, prose 14
   (`mod.open`, which shows the launcher).
 - `host.ts` (bun) runs `omp` on a pty, answers its terminal probes (DA1/DA2, OSC 10/11,
   DSR, DECRQM, kitty keyboard), speaks TSP with it (hello `v: 1`, kinds `col row card
-  section rule spacer text md code diff ansi math image kv table tree json badge kbd icon
+  section rule spacer text md code diff ansi math image media kv table tree json badge kbd icon
   spinner shimmer elapsed progress rate list item tabs editor input button status seg
-  overlay toast rows picker prefs tool checklist agent meter effort`, features `blobs
+  overlay toast rows picker prefs tool checklist agent chart meter effort`, features `blobs
   dock adopt scroll aside`), mirrors each surface's document (`doc.js`), stores blobs, and serves
   views on a 127.0.0.1 socket with a token from a 0600 state file in
   `data/omp-native/<id>.json`. It tracks omp's session file to resume it.
