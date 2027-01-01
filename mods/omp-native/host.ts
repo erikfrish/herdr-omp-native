@@ -27,7 +27,7 @@ import { contextLabels } from "./ctx.js";
 import { imageExt, imageSize } from "./images.js";
 import { svgSize } from "./svgpicture.js";
 import { isSessionFile, sessionDirs } from "./sessions.js";
-import type { Socket } from "bun";
+import type { Socket, Subprocess } from "bun";
 import { type OutMsg, OutputParser } from "./wire.ts";
 
 // ─── arguments ──────────────────────────────────────────────────────────────
@@ -747,6 +747,19 @@ function onClientLine(sock: Socket<ClientData>, line: string) {
       resolveMedia(p, rev).then((res) => send(sock, { t: "media", key, ...res })).catch(() => send(sock, { t: "media", key, ok: false, reason: "Can't read file" }));
       return;
     }
+    case "run_code": {
+      const id = typeof msg.id === "string" ? msg.id : "";
+      const shell = typeof msg.shell === "string" && ["sh", "bash", "zsh"].includes(msg.shell) ? msg.shell : "bash";
+      const code = typeof msg.code === "string" ? msg.code : "";
+      if (!id || !code) return;
+      startSnippet(id, shell, code, typeof msg.cwd === "string" ? msg.cwd : null);
+      return;
+    }
+    case "stop_code": {
+      const child = snippets.get(typeof msg.id === "string" ? msg.id : "");
+      if (child) stopSnippet(child);
+      return;
+    }
     // A prompt from another client (Herdline on a phone): omp's own atomic `send`, which keeps a
     // displaced draft for recall, to the live composer. With images, which only omp's paste
     // attaches, into an empty composer only: each image path and the text pasted as the
@@ -787,6 +800,57 @@ function onClientLine(sock: Socket<ClientData>, line: string) {
       return;
     }
   }
+}
+
+const snippets = new Map<string, Subprocess>();
+const SNIPPET_MAX = 256 * 1024;
+
+/** Ends a snippet with everything it started (it leads its own process group). */
+function stopSnippet(child: Subprocess) {
+  const signal = (sig: NodeJS.Signals) => {
+    try {
+      if (process.platform === "win32") child.kill(sig);
+      else process.kill(-child.pid, sig);
+    } catch {}
+  };
+  signal("SIGTERM");
+  setTimeout(() => signal("SIGKILL"), 1500).unref();
+}
+
+function startSnippet(id: string, shell: string, code: string, relCwd: string | null) {
+  const prev = snippets.get(id);
+  if (prev) { snippets.delete(id); stopSnippet(prev); }
+  const cwd = relCwd ? (path.isAbsolute(relCwd) ? relCwd : path.resolve(process.cwd(), relCwd)) : process.cwd();
+  const startedAt = Date.now();
+  let child: Subprocess;
+  try {
+    child = Bun.spawn([shell, "-c", code], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: process.platform !== "win32" });
+  } catch (e) {
+    broadcast({ t: "code_done", id, code: 1, took: 0, error: String(e) });
+    return;
+  }
+  snippets.set(id, child);
+  let kept = 0;
+  const pump = async (stream: ReadableStream<Uint8Array> | null | number | undefined) => {
+    if (!stream || typeof stream === "number") return;
+    const reader = stream.getReader();
+    const dec = new TextDecoder();
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const text = dec.decode(value, { stream: true });
+        if (!text) continue;
+        kept += text.length;
+        if (kept <= SNIPPET_MAX && snippets.get(id) === child) broadcast({ t: "code_out", id, text });
+      }
+    } catch {}
+  };
+  Promise.all([pump(child.stdout), pump(child.stderr), child.exited]).then(([, , exitCode]) => {
+    if (snippets.get(id) !== child) return; // run again meanwhile: the new run reports
+    snippets.delete(id);
+    broadcast({ t: "code_done", id, code: exitCode ?? 0, took: Date.now() - startedAt });
+  });
 }
 
 /** omp's composer editor on an open, live surface: the node a `send` addresses. */
@@ -939,6 +1003,8 @@ proc.exited.then((code) => {
   if (themeReloadTimer) clearTimeout(themeReloadTimer);
   for (const w of themeWatchers) { try { w.close(); } catch {} }
   themeWatchers.length = 0;
+  for (const child of snippets.values()) stopSnippet(child);
+  snippets.clear();
   broadcast({ t: "exit", code: exited });
   try {
     if (statePath) fs.unlinkSync(statePath);

@@ -56,6 +56,8 @@ interactive shell's PATH. [RECIPE.md](RECIPE.md) describes it for an agent to re
   step to open it, or the row's `+N −M` to review the files changed.
 - **Links:** click a path such as `src/foo.ts:42` in an answer to open the file, or other
   inline code to copy it. Right-click selected text for **Reply with Selection**.
+- **Run:** a shell code block in an answer has a Run button. It runs the block at once, as
+  you, in the session's folder, and shows the output below; Stop ends it.
 - **Mouse:** right-click a turn for its menu; drag an ask card right, left or up to answer
   it; drop files to paste their paths.
 - **Agents list:** each session is an agent in Herdr's list with its status, and the
@@ -83,6 +85,7 @@ session's tab under the view (zoomed over it), so Herdr shows omp's status.
 - `ps` (PowerShell on Windows) to check that a saved host is still this session's.
 - `sh -c 'command -v …'`, and if that fails your `$SHELL -ic`, once, to find bun and omp;
   on Windows `where.exe`, which looks on your PATH and in `.bun\bin`.
+- `sh`, `bash` or `zsh` with a code block's text, only when you click its Run button.
 - `git show`, when omp asks for a picture as it was at a git revision.
 - `bun` with `recent.ts`, to list the folder's recent sessions.
 

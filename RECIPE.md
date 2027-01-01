@@ -19,6 +19,9 @@ One pane, the session view, on the theme's `background`, UI text 13 px, prose 14
   - Answers: markdown, selectable, links underlined in `accent`. A closed ```` ```svg ````
     fence draws as its picture, fitted to the column, with `var(--fg)`, `var(--muted)`,
     `var(--c1)`… and `currentColor` mapped to theme colours.
+  - Shell fences (sh, shell, bash, zsh) have Run beside Copy: the host runs the text in the
+    session's folder, without input, and streams up to 256 KB of output to a panel under the
+    code. Stop, or running it again, ends the whole process group.
   - Tool cards: a head row (tool glyph, name, intent, duration) and a framed body:
     ANSI output in the mono face 12.5 px, code with line numbers and light highlighting,
     diffs. Running tools show a spinner and a ticking clock.

@@ -13,7 +13,7 @@ import { ansiOf, parseAnsi } from "./ansi.js";
 import { chartDomain, chartSeries, chartSvg, fmtChartNum, heatLevel } from "./chart.js";
 import { plain } from "./doc.js";
 import { RECENT_STEPS, mergeReplyThoughts, nodeText } from "./work.js";
-import { linkifyMarkdown } from "./mdlinks.js";
+import { isShellLang, linkifyMarkdown, shellProgram } from "./mdlinks.js";
 import { splitFences } from "./fences.js";
 import { highlightLine } from "./highlight.js";
 import { withPalette, mix, contrast } from "./palette.js";
@@ -495,6 +495,8 @@ export class Renderer {
     const text = String(n.p.text ?? "");
     if (!text) return div();
     const parts = splitFences(text);
+    const runnable = n.p.run !== false && !n.p.streaming;
+    const cwd = typeof n.p.cwd === "string" ? n.p.cwd : null;
     const mdEl = (id, src) => TextView.markdown(id, linkifyMarkdown(src)).selectable(true).text_size(14).w_full()
       .on_link_click((url, cx) => this.e.open(url, cx))
       .on_selection_change((sel, cx) => this.e.selectText(sel?.text ?? null, n.id));
@@ -502,7 +504,7 @@ export class Renderer {
     return v_flex().w_full().min_w(0).gap(8).children(parts.map((p, i) => (
       p.kind === "md" ? mdEl(`md-${n.id}-${i}`, p.text)
         : p.lang === "svg" ? this.svgFence(`${n.id}-f${i}`, p.text)
-          : this.fenceBlock(`${n.id}-f${i}`, p.text, p.lang)
+          : this.fenceBlock(`${n.id}-f${i}`, p.text, p.lang, { runnable, cwd })
     )));
   }
 
@@ -532,15 +534,59 @@ export class Renderer {
       .child(done ? "Copied" : "Copy");
   }
 
-  /** Markdown fenced code block: 32 px head (language + Copy) over a highlighted code body. */
-  fenceBlock(id, text, lang) {
+  /** Markdown fenced code block: 32 px head (language + optional Run/Stop + Copy) over
+   *  highlighted code and, once run, a tailing output panel. */
+  fenceBlock(id, text, lang, opts = {}) {
     const t = this.t;
     const lines = text.split("\n");
+    const canRun = opts.runnable !== false && isShellLang(lang) && !!this.e.runCode;
+    const st = canRun ? this.e.codeRun?.(id) : null;
+    const running = !!st?.running;
+    if (running) this.e.ticking = true;
+    const runBtn = canRun
+      ? h_flex().id(`rn-${id}`).flex_none().gap(4).items_center().h(22).px(8).rounded(6)
+        .text_size(12).text_color(running ? t.error : t.muted).cursor_pointer()
+        .hover((s) => s.bg(t.line1).text_color(running ? t.error : t.foreground))
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          if (running) this.e.stopCode?.(id, cx);
+          else this.e.runCode?.(id, shellProgram(lang), text, opts.cwd ?? null, cx);
+        })
+        .child(div().text_size(11).child(running ? "■" : "▶"))
+        .child(running ? "Stop" : "Run")
+      : null;
+    let outEl = null;
+    if (st) {
+      const rawLines = st.output ? st.output.replace(/\r?\n$/, "").split(/\r?\n/) : [];
+      const foldKey = `run-all:${id}`;
+      const showAll = !!this.e.folds.get(foldKey)?.value;
+      const PREVIEW = 16;
+      const cut = !showAll && rawLines.length > PREVIEW;
+      const shown = cut ? rawLines.slice(-PREVIEW) : rawLines;
+      const elapsed = running ? Math.max(0, this.e.now - st.started) : st.took;
+      const failed = !running && st.code !== 0;
+      const statusText = running ? "Running…" : st.code === 0 ? "Done" : `exit ${st.code}`;
+      outEl = v_flex().id(`ro-${id}`).min_w(0).border_t(1).border_color(t.line1).bg(t.background)
+        .when(cut, (el) => el.child(div().id(`rm-${id}`).px(14).pt(6).text_size(11.5).text_color(t.muted).cursor_pointer()
+          .hover((s) => s.text_color(t.foreground))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.e.toggle(foldKey, true, undefined, cx); })
+          .child(`${rawLines.length - PREVIEW} earlier lines`)))
+        .when(shown.length > 0, (el) => el.child(div().px(14).py(8).child(this.ansiLines(`ro-${id}`, shown.map((l, i) => ansiOf(`ro-${id}#${i}`, l)[0] ?? []), t.muted, true))))
+        .child(h_flex().h(26).px(14).gap(8).items_center().border_t(1).border_color(t.line1).text_size(11.5)
+          .child(div().font_medium().text_color(running ? t.working : failed ? t.error : t.success).child(statusText))
+          .when(elapsed != null, (el) => el.child(div().font_family(this.e.mono).text_color(t.dim).child(dur(elapsed))))
+          .child(div().flex_1())
+          .when(!running, (el) => el.child(div().id(`rc-${id}`).px(6).rounded(5).text_color(t.dim).cursor_pointer()
+            .hover((s) => s.bg(t.line1).text_color(t.foreground))
+            .on_click((_e, cx) => { cx.stop_propagation(); this.e.clearCode?.(id, cx); }).child("Clear"))));
+    }
     return v_flex().id(`fb-${id}`).w_full().min_w(0).rounded(12).bg(t.codeFill).border_1().border_color(t.line2).overflow_hidden()
-      .child(h_flex().h(32).px(14).items_center().border_b(1).border_color(t.line1)
+      .child(h_flex().h(32).px(14).gap(4).items_center().border_b(1).border_color(t.line1)
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(lang || ""))
+        .when(!!runBtn, (el) => el.child(runBtn))
         .child(this.copyBtn(id, text)))
-      .child(div().min_w(0).px(14).py(12).child(this.codeBlock(id, lines, { lang })));
+      .child(div().min_w(0).px(14).py(12).child(this.codeBlock(id, lines, { lang })))
+      .when(!!outEl, (el) => el.child(outEl));
   }
 
   k_math(n) {

@@ -139,6 +139,46 @@ test("a switch to a light theme reaches the program as one TSP theme event", asy
   sock.end();
 }, 30000);
 
+test("run_code runs a shell snippet and streams code_out + code_done", async () => {
+  const st = JSON.parse(fs.readFileSync(state, "utf8"));
+  const { sock, s } = await connectRaw(st.port);
+  sock.write(`${JSON.stringify({ t: "auth", token: st.token })}\n`);
+  await until(() => s.got.includes('"t":"snap"'), "the snapshot");
+  sock.write(`${JSON.stringify({ t: "run_code", id: "sn1", shell: "sh", code: "printf 'hi-run\\n'" })}\n`);
+  await until(() => s.got.includes('"t":"code_done"') && s.got.includes('"id":"sn1"'), "code_done");
+  expect(s.got).toContain("hi-run");
+  expect(s.got).toContain('"code":0');
+  sock.end();
+}, 30000);
+
+test("running a snippet again drops the first run, and stopping ends what it started", async () => {
+  const st = JSON.parse(fs.readFileSync(state, "utf8"));
+  const { sock, s } = await connectRaw(st.port);
+  const send = (m: object) => sock.write(`${JSON.stringify(m)}\n`);
+  const done = () => s.got.split("\n").filter((l) => l.includes('"t":"code_done"') && l.includes('"id":"sn2"'));
+  const started = (name: string) => until(() => Number(new RegExp(`${name}=(\\d+)`).exec(s.got)?.[1]), `${name} to start`);
+  const gone = (pid: number) => until(() => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  }, `process ${pid} to end`);
+  send({ t: "auth", token: st.token });
+  await until(() => s.got.includes('"t":"snap"'), "the snapshot");
+  send({ t: "run_code", id: "sn2", shell: "sh", code: "sleep 60 & echo one=$!; wait" });
+  const one = await started("one");
+  send({ t: "run_code", id: "sn2", shell: "sh", code: "sleep 60 & echo two=$!; wait" });
+  const two = await started("two");
+  await gone(one);
+  send({ t: "stop_code", id: "sn2" });
+  await gone(two);
+  await until(() => done().length > 0, "the end of the second run");
+  expect(done()).toHaveLength(1);
+  sock.end();
+}, 30000);
+
 test("host broadcasts omp_theme live when config.yml changes", async () => {
   const homeDir = path.join(dir, "omp-home");
   const agentDir = path.join(homeDir, ".omp", "agent");
