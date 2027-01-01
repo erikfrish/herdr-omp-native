@@ -84,7 +84,10 @@ One pane, the session view, on the theme's `background`, UI text 13 px, prose 14
 - Herdr: `panes`, `terminals`, `focused`, `spaces`, `theme`, `settings`, `openOverlay`,
   `closeOverlay`, `localStorage`, `nextCommand`; commands `tab.new`, `tab.rename`,
   `pane.focus`, `pane.zoom`; `hc run/get/label/kill/ls`.
-- Programs: `bun`, `omp`, `hc`, `ps`, `sh`.
+- Programs: `bun`, `omp`, `hc`, `ps`, `sh`; on Windows `powershell.exe` and `where.exe`
+  instead of the last two.
+- Windows: a ConPTY drops TSP's APC strings and answers DA1 itself, so the host preloads
+  `conpty.ts` into omp, which sends both as OSC 877.
 
 ## Watch out
 
