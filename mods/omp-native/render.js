@@ -494,7 +494,7 @@ export class Renderer {
     const parts = splitFences(text);
     const mdEl = (id, src) => TextView.markdown(id, src).selectable(true).text_size(14).w_full()
       .on_link_click((url, cx) => this.e.open(url, cx))
-      .on_selection_change((sel, cx) => this.e.selectText(sel?.text ?? null, id));
+      .on_selection_change((sel, cx) => this.e.selectText(sel?.text ?? null, n.id));
     if (!parts) return mdEl(`md-${n.id}`, text);
     return v_flex().w_full().min_w(0).gap(8).children(parts.map((p, i) => (
       p.kind === "md" ? mdEl(`md-${n.id}-${i}`, p.text)
@@ -578,11 +578,17 @@ export class Renderer {
       }));
   }
 
-  /** `preview: {lines}` clamps under an "N more lines" toggle. */
+  /** `preview: {lines}` clamps under an "N more lines" / "Show less" toggle. */
   clamp(n, lines, render, tail = false) {
     const lim = n.p.preview?.lines ?? n.p.preview?.tail;
-    const open = this.e.folds.get(`more:${n.id}`)?.value;
-    if (!lim || lines.length <= lim || open) return render(lines, 0);
+    if (!lim || lines.length <= lim) return render(lines, 0);
+    const open = !!this.e.folds.get(`more:${n.id}`)?.value;
+    if (open) {
+      const less = div().id(`less-${n.id}`).text_size(11.5).text_color(this.t.muted).cursor_pointer().hover((s) => s.text_color(this.t.foreground))
+        .child("Show less")
+        .on_click((_e, cx) => { cx.stop_propagation(); this.e.toggle(`more:${n.id}`, false, undefined, cx); });
+      return v_flex().gap(4).min_w(0).when(tail, (el) => el.child(less)).child(render(lines, 0)).when(!tail, (el) => el.child(less));
+    }
     const shown = tail ? lines.slice(-lim) : lines.slice(0, lim);
     const more = div().id(`more-${n.id}`).text_size(11.5).text_color(this.t.muted).cursor_pointer().hover((s) => s.text_color(this.t.foreground))
       .child(tail ? `${lines.length - lim} earlier lines` : `${lines.length - lim} more lines`)
@@ -617,12 +623,13 @@ export class Renderer {
         lines.push(...h.lines);
       }
     } else lines = String(n.p.text ?? "").replace(/\n$/, "").split("\n");
-    const color = (l) => l.startsWith("+") && !l.startsWith("+++") ? t.diffAdd : l.startsWith("-") && !l.startsWith("---") ? t.diffDel : l.startsWith("@@") ? t.accent : t.foreground;
-    const bg = (l) => l.startsWith("+") && !l.startsWith("+++") ? `${t.diffAdd}22` : l.startsWith("-") && !l.startsWith("---") ? `${t.diffDel}22` : null;
+    const isHdr = (l) => /^(\+\+\+|---) /.test(l);
+    const color = (l) => l.startsWith("+") && !isHdr(l) ? t.diffAdd : l.startsWith("-") && !isHdr(l) ? t.diffDel : l.startsWith("@@") ? t.accent : t.foreground;
+    const bg = (l) => l.startsWith("+") && !isHdr(l) ? `${t.diffAdd}22` : l.startsWith("-") && !isHdr(l) ? `${t.diffDel}22` : null;
     const hl = {};
     return v_flex().min_w(0).rounded(12).bg(t.codeFill).border_1().border_color(t.line2).py(8).font_family(this.e.mono).text_size(12.5).overflow_x_scroll()
       .children(lines.map((l, i) => {
-        const code = /^[-+ ]/.test(l) && !/^(\+\+\+|---)/.test(l);
+        const code = /^[-+ ]/.test(l) && !isHdr(l);
         return h_flex().id(`d-${n.id}-${i}`).px(12).whitespace_nowrap().text_color(color(l)).when(!!bg(l), (el) => el.bg(bg(l)))
           .child(code ? h_flex().child(div().flex_none().w(14).child(l[0] === " " ? "\u00a0" : l[0])).child(this.codeLine(l.slice(1), n.p.lang, n.p.path, hl, t.foreground)) : div().child(l || " "));
       }));

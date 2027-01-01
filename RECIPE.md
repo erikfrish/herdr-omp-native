@@ -32,7 +32,8 @@ One pane, the session view, on the theme's `background`, UI text 13 px, prose 14
 - **Sheets** over the transcript, on a dim backdrop: pickers (agents hub, models,
   sessions: rows 32 px, cards 48 px, fact columns with heads, tree guides, a side preview)
   and settings (`prefs`); in a pane 1000 px or wider, settings dock beside the transcript.
-- **Toasts** at the bottom of the transcript, centered.
+- **Toasts** at the bottom of the transcript, centered; they go by themselves after 2 to 6 s
+  unless omp gives a time of its own.
 - **Launcher**: opening a new session in a folder that has omp sessions shows a 520 px
   dialog: "New session" (highlighted) and the five newest sessions of that folder.
 
@@ -54,7 +55,7 @@ One pane, the session view, on the theme's `background`, UI text 13 px, prose 14
   without a selection, Ctrl+G opens `$EDITOR`, Alt chords; outside the composer every key
   goes to omp as a terminal would send it (xterm or kitty encoding, as omp asks). Ctrl and
   Alt chords on a Cyrillic layout are sent as the QWERTY key.
-- **Mouse:** right-click a turn for omp's menu (plus Copy). Drag a deck card right (yes),
+- **Mouse:** right-click a turn for omp's menu (plus Copy; Up, Down and Enter work in it). Drag a deck card right (yes),
   left (no) or up (skip). Links open http(s) only. Files dropped on the view are pasted as
   their paths.
 - **`!` commands and `$EDITOR`:** while omp hands its pane to a terminal program, that
@@ -63,7 +64,7 @@ One pane, the session view, on the theme's `background`, UI text 13 px, prose 14
 - **Lifetime:** closing the tab ends omp (the session is on disk and offered again by the
   launcher); quitting Herdr does not, and the view reconnects at the next start. A host
   left without its view is ended by any other session view within seconds.
-- **Theme:** colours come from omp's own theme files (read by the host), neutral scales
+- **Theme:** colours come from omp's own theme files (read by the host, again when they change), neutral scales
   from Herdr's foreground and background; a light Herdr theme tells omp to pick light colours.
 
 ## Built from
@@ -76,7 +77,7 @@ One pane, the session view, on the theme's `background`, UI text 13 px, prose 14
   section rule spacer text md code diff ansi math image kv table tree json badge kbd icon
   spinner shimmer elapsed progress rate list item tabs editor input button status seg
   overlay toast rows picker prefs tool checklist agent meter effort`, features `blobs
-  dock adopt scroll`), mirrors each surface's document (`doc.js`), stores blobs, and serves
+  dock adopt scroll aside`), mirrors each surface's document (`doc.js`), stores blobs, and serves
   views on a 127.0.0.1 socket with a token from a 0600 state file in
   `data/omp-native/<id>.json`. It tracks omp's session file to resume it.
 - The view (`main.js`, `render.js`, `sheets.js`) connects, applies snapshots and frames,
