@@ -219,6 +219,12 @@ delete env.OMPCODE;
 const ompHome = process.env.OMP_NATIVE_HOME || os.homedir();
 env.HOME = ompHome;
 delete env.OMP_NATIVE_HOME;
+// A Windows pty passes no TSP: conpty.ts, loaded into omp, wraps it. The quotes go around the
+// whole option, the one form Bun takes for a path with spaces.
+if (process.platform === "win32") {
+  const shim = path.join(import.meta.dir, "conpty.ts").replaceAll("\\", "/");
+  env.BUN_OPTIONS = `${env.BUN_OPTIONS ?? ""} "--preload=${shim}"`.trim();
+}
 const proc = Bun.spawn(command, {
   cwd: process.cwd(),
   env,
@@ -304,7 +310,8 @@ if (process.stdin.isTTY) {
   process.stdin.on("data", (d: Buffer) => {
     if (passthrough) toPty(d.toString("utf8"));
   });
-  process.on("SIGWINCH", () => {
+  // Not SIGWINCH: its listeners can run before stdout has the new size.
+  process.stdout.on("resize", () => {
     if (passthrough) proc.terminal?.resize(process.stdout.columns || cols, process.stdout.rows || rows);
   });
 }
@@ -330,7 +337,7 @@ const kittyFlags = () => kittyStack[kittyStack.length - 1] ?? 0;
 
 function onOutput(m: OutMsg) {
   // In passthrough our terminal (herdr-core) answers the program's probes itself.
-  if (passthrough && PROBES.has(m.type)) return;
+  if (passthrough && PROBES.has(m.type) && !(m.type === "da1" && m.omp)) return;
   switch (m.type) {
     case "tsp":
       onTsp(m.verb, m.params, m.body);
@@ -654,7 +661,7 @@ function onClientLine(sock: Socket<ClientData>, line: string) {
         return;
       }
       const text = typeof msg.text === "string" ? msg.text : "";
-      const images = Array.isArray(msg.images) ? msg.images.filter((p): p is string => typeof p === "string" && p.startsWith("/")) : [];
+      const images = Array.isArray(msg.images) ? msg.images.filter((p): p is string => typeof p === "string" && path.isAbsolute(p)) : [];
       const editor = liveEditor();
       const prompt = msg.t === "prompt";
       const why = !editor
@@ -758,7 +765,7 @@ console.log("It sits under that pane so Herdr can show omp's status; closing it 
 
 /** omp's session file: the .jsonl directly in a cwd folder of ~/.omp/agent/sessions/ that
  *  omp holds open (Linux /proc; it follows /resume and /new inside omp; its subagents'
- *  transcripts one folder deeper are not it). Without /proc (macOS): while none is known
+ *  transcripts one folder deeper are not it). Without /proc (macOS, Windows): while none is known
  *  yet, the newest one created since we started in this cwd's folders. */
 function findSession(): string | null {
   const root = sessionsRoot;

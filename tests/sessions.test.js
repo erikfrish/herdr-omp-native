@@ -27,3 +27,13 @@ test("a cwd's session folders: below home as -<path>, and from /", () => {
   expect(sessionDirs(root, "/h", "/h")).toEqual([`${root}/-`, `${root}/-h`]);
   expect(sessionDirs(root, "/tmp", "/h")).toEqual([`${root}/-tmp`]);
 });
+
+test("a cwd's session folder on Windows, with either slash and any letter case", () => {
+  const win = "C:\\Users\\lab\\.omp\\agent\\sessions";
+  const base = "C:/Users/lab/.omp/agent/sessions";
+  expect(sessionDirs(win, "C:\\Users\\lab\\work dir", "C:\\Users\\lab")).toEqual([`${base}/-work dir`]);
+  expect(sessionDirs(win, "c:/users/lab/a/b/", "C:\\Users\\lab")).toEqual([`${base}/-a-b`]);
+  expect(sessionDirs(win, "C:\\Users\\lab", "C:\\Users\\lab")).toEqual([`${base}/-`]);
+  expect(sessionDirs(win, "C:\\Users\\lab2", "C:\\Users\\lab")).toEqual([`${base}/--C--Users-lab2--`]);
+  expect(sessionDirs(win, "D:\\", "C:\\Users\\lab")).toEqual([`${base}/--D---`]);
+});

@@ -11,11 +11,18 @@ export function isSessionFile(root, file) {
 }
 
 /** omp's folders under `root` for a cwd's sessions: the path below home (or from /) with
- *  "/" as "-". */
+ *  "/" as "-". On Windows "\\" and the drive's ":" are "-" too, and a path outside home is
+ *  between "--". */
 export function sessionDirs(root, cwd, home) {
-  const base = root.replace(/\/+$/, "");
-  const abs = cwd.replace(/\/+$/, "") || "/";
-  const h = home.replace(/\/+$/, "");
+  const windows = /^[a-z]:[\\/]/i.test(cwd);
+  const clean = (p) => (windows ? p.replaceAll("\\", "/") : p).replace(/\/+$/, "");
+  const base = clean(root);
+  const abs = clean(cwd) || "/";
+  const h = clean(home);
+  if (windows) {
+    const below = `${abs}/`.toLowerCase().startsWith(`${h}/`.toLowerCase());
+    return [`${base}/${below ? `-${abs.slice(h.length + 1).replace(/\//g, "-")}` : `--${abs.replace(/[/:]/g, "-")}--`}`];
+  }
   const out = [];
   if (abs === h) out.push("-");
   else if (abs.startsWith(`${h}/`)) out.push(`-${abs.slice(h.length + 1).replace(/\//g, "-")}`);

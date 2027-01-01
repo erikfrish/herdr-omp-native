@@ -5,7 +5,8 @@
 
 export type OutMsg =
   | { type: "tsp"; verb: string; params: Record<string, string>; body: string }
-  | { type: "da1" }
+  /** `omp`: omp's own, which conpty.ts keeps from a Windows pty. */
+  | { type: "da1"; omp?: true }
   | { type: "da2" }
   | { type: "osc10" }
   | { type: "osc11" }
@@ -203,6 +204,11 @@ export class OutputParser {
     else if (code === "10" && rest === "?") out.push({ type: "osc10" });
     else if (code === "0" || code === "2") out.push({ type: "title", text: rest });
     else if (code === "7501") out.push({ type: "status", text: rest });
+    else if (code === "877") {
+      // What conpty.ts wraps on Windows.
+      if (rest === "da1") out.push({ type: "da1", omp: true });
+      else this.#apc(rest, out);
+    }
     else if (code === "52") {
       const data = rest.slice(rest.indexOf(";") + 1);
       if (data && data !== "?") {

@@ -26,7 +26,7 @@ import { MOD, resolvePane, strayHosts, liveMap } from "./panes.js";
 import { drawPicker, drawPrefs } from "./sheets.js";
 import { Lines } from "./lines.js";
 import { MARGIN, MEASURE, MOUNT_AHEAD, guessOf, heightsOf, pageTarget, windowOf } from "./virtual.js";
-import { cleanTitle, sessionDirs } from "./sessions.js";
+import { cleanTitle } from "./sessions.js";
 import { Composer } from "./composer.js";
 
 /** Session id → pane id for every copy (localStorage is shared and kept across restarts). */
@@ -74,6 +74,7 @@ const COMPOSER_KEYS = [
 ];
 
 const home_ = () => appHome().replace(/\/+$/, "");
+const WINDOWS = () => /^[a-z]:/i.test(appHome());
 const dataDir = () => `${home_()}/data/${MOD}`;
 
 /** omp's composer: the editor in the dock's composer line. */
@@ -101,30 +102,46 @@ function openSession(cwd, resume, title = null) {
   run("tab.new", { name, mod: MOD, props: { id: Date.now().toString(36), cwd, ...(resume ? { resume, title: name } : {}) } });
 }
 
-/** This folder's five newest omp sessions: { path, title, at }. Read through the shell:
- *  omp's home may differ from the app's (the lab sets OMP_NATIVE_HOME). */
-async function recentSessions(cwd) {
-  const h = (await exec("sh", ["-c", 'printf %s "${OMP_NATIVE_HOME:-$HOME}"'])).stdout.replace(/\/+$/, "");
-  for (const dir of sessionDirs(`${h}/.omp/agent/sessions`, cwd, h)) {
-    const ls = await exec("sh", ["-c", 'ls -1 "$1" 2>/dev/null | grep "\\.jsonl$" | sort -r | head -5', "sh", dir]).catch(() => null);
-    const files = (ls?.stdout ?? "").split("\n").filter(Boolean);
-    const out = [];
-    for (const n of files) {
-      const path = `${dir}/${n}`;
-      const head = await exec("head", ["-c", "4000", path]).then((r) => r.stdout).catch(() => "");
-      let title = "";
-      for (const line of head.split("\n")) {
-        try {
-          const j = JSON.parse(line);
-          if (j.type === "title" && j.title) title = j.title;
-        } catch {}
-      }
-      const m = /^(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)/.exec(n);
-      out.push({ path, title: cleanTitle(title), at: m ? `${m[1]} ${m[2]}:${m[3]}` : "" });
+/** bun and omp on Windows: the PATH, then ~/.bun/bin. Nulls for what is missing. */
+async function windowsTools(names) {
+  const dir = `${home().replaceAll("\\", "/")}/.bun/bin`;
+  return Promise.all(names.map(async (n) => {
+    const where = await exec("where.exe", [`$PATH:${n}.exe`, `${dir}:${n}.exe`], { timeout: 5000 }).catch(() => null);
+    return (where?.stdout ?? "").split(/\r?\n/).find((l) => l.trim())?.trim() ?? null;
+  }));
+}
+
+/** Absolute paths of bun and omp: the app's PATH and ~/.bun/bin first (quick, any shell),
+ *  then the person's interactive shell, where tools such as ~/.bun/bin often are only.
+ *  Windows has no such shell. The first answer is kept for the session of the app. */
+async function tools() {
+  if (TOOLS) return TOOLS;
+  const names = ["bun", "omp"];
+  let found;
+  if (WINDOWS()) found = await windowsTools(names);
+  else {
+    const pick = (out) => {
+      const lines = (out ?? "").split("\n").map((l) => l.trim());
+      return names.map((n) => lines.findLast((l) => l.startsWith("/") && l.endsWith(`/${n}`)) ?? null);
+    };
+    const quick = await exec("sh", ["-c", 'for n in "$@"; do command -v "$n" || { [ -x "$HOME/.bun/bin/$n" ] && echo "$HOME/.bun/bin/$n"; }; done', "sh", ...names], { timeout: 5000 }).catch(() => null);
+    found = pick(quick?.stdout);
+    if (found.includes(null)) {
+      const r = await exec("sh", ["-c", `exec "\${SHELL:-sh}" -ic 'command -v ${names.join("; command -v ")}' </dev/null`], { timeout: 15000 }).catch(() => null);
+      const more = pick(r?.stdout);
+      found = found.map((f, i) => f ?? more[i]);
     }
-    if (out.length) return out;
   }
-  return [];
+  const missing = names.filter((_n, i) => !found[i]);
+  if (missing.length) throw new Error(`${missing.join(" and ")} ${missing.length > 1 ? "are" : "is"} not on your PATH${WINDOWS() ? " or in .bun\\bin" : " or your shell's"}`);
+  TOOLS = found;
+  return found;
+}
+
+/** This folder's five newest omp sessions: { path, title, at }. */
+async function recentSessions(cwd) {
+  const [bun] = await tools();
+  return JSON.parse((await exec(bun, [`${home_()}/mods/${MOD}/recent.ts`, cwd], { timeout: 5000 })).stdout);
 }
 
 /**
@@ -154,7 +171,7 @@ export default class OmpNative extends View {
       if (!checking()) cx.spawn(async (cx) => {
         try {
           await cx.sleep(100); // Let the menu that opened this dialog finish closing.
-          const [bun] = await this.tools();
+          const [bun] = await tools();
           await switchView(p.switchTab, p.pane, bun, readPaneMap(), cx);
           closeOverlay(p.overlay);
         } catch (err) {
@@ -323,10 +340,12 @@ export default class OmpNative extends View {
     return `${dataDir()}/${this.id}.json`;
   }
 
-  /** Process `pid` runs host.ts with this session's state file (`ps` works on Linux and macOS). */
+  /** Process `pid` runs host.ts with this session's state file. */
   async hostAlive(pid) {
     if (!Number.isInteger(pid) || pid <= 0) return false;
-    const r = await exec("ps", ["-o", "args=", "-p", String(pid)]).catch(() => null);
+    const r = await (WINDOWS()
+      ? exec("powershell.exe", ["-NoProfile", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`])
+      : exec("ps", ["-o", "args=", "-p", String(pid)])).catch(() => null);
     const args = r?.stdout ?? "";
     return args.includes("host.ts") && args.includes(this.statePath);
   }
@@ -340,34 +359,11 @@ export default class OmpNative extends View {
     }
   }
 
-  /** Absolute paths of bun and omp: the app's PATH and ~/.bun/bin first (quick, any shell),
-   *  then the person's interactive shell, where tools such as ~/.bun/bin often are only.
-   *  The first answer is kept for the session of the app. */
-  async tools() {
-    if (TOOLS) return TOOLS;
-    const names = ["bun", "omp"];
-    const pick = (out) => {
-      const lines = (out ?? "").split("\n").map((l) => l.trim());
-      return names.map((n) => lines.findLast((l) => l.startsWith("/") && l.endsWith(`/${n}`)) ?? null);
-    };
-    const quick = await exec("sh", ["-c", 'for n in "$@"; do command -v "$n" || { [ -x "$HOME/.bun/bin/$n" ] && echo "$HOME/.bun/bin/$n"; }; done', "sh", ...names], { timeout: 5000 }).catch(() => null);
-    let found = pick(quick?.stdout);
-    if (found.includes(null)) {
-      const r = await exec("sh", ["-c", `exec "\${SHELL:-sh}" -ic 'command -v ${names.join("; command -v ")}' </dev/null`], { timeout: 15000 }).catch(() => null);
-      const more = pick(r?.stdout);
-      found = found.map((f, i) => f ?? more[i]);
-    }
-    const missing = names.filter((_n, i) => !found[i]);
-    if (missing.length) throw new Error(`${missing.join(" and ")} ${missing.length > 1 ? "are" : "is"} not on your PATH or your shell's`);
-    TOOLS = found;
-    return found;
-  }
-
   async startHost(cx) {
     this.phase = "starting";
     cx.notify();
     const session = (await readTextFile(`${this.statePath}.session`).catch(() => null))?.trim() || this.resume;
-    const [bun, omp] = await this.tools();
+    const [bun, omp] = await tools();
     if (this.launch?.owner) {
       const r = await exec(bun, [`${home_()}/mods/${MOD}/handoff.ts`, "wait", this.launch.owner, this.launch.started], { timeout: 12000 });
       if (r.code !== 0) throw new Error(r.stderr.trim());

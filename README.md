@@ -76,13 +76,16 @@ session's tab under the view (zoomed over it), so Herdr shows omp's status.
 
 - `bun` with `host.ts`, which runs `omp` in your session's folder.
 - `hc` (Herdr's core CLI) to start the host terminal, label it and add it to the tab.
-- `ps` to check that a saved host is still this session's.
-- `sh -c 'command -v …'`, and if that fails your `$SHELL -ic`, once, to find bun and omp.
+- `ps` (PowerShell on Windows) to check that a saved host is still this session's.
+- `sh -c 'command -v …'`, and if that fails your `$SHELL -ic`, once, to find bun and omp;
+  on Windows `where.exe`, which looks on your PATH and in `.bun\bin`.
+- `bun` with `recent.ts`, to list the folder's recent sessions.
 
 No network access of its own; omp does what omp does.
 
 ## Not supported
 
+- Switching a session between the native view and the TUI on Windows.
 - Tern-only parts of omp: the browser tool's picture-in-picture block and Tern plugin
   blocks (omp's browser opens its own window with `browser.headless: false`), program
   stylesheets.
