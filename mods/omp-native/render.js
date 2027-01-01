@@ -11,6 +11,7 @@ import { div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, HoverCard } from "gpui-base";
 import { ansiOf, parseAnsi } from "./ansi.js";
 import { plain } from "./doc.js";
+import { RECENT_STEPS, mergeReplyThoughts, nodeText } from "./work.js";
 import { splitFences } from "./fences.js";
 import { highlightLine } from "./highlight.js";
 import { withPalette, mix, contrast } from "./palette.js";
@@ -614,15 +615,8 @@ export class Renderer {
     return false;
   }
 
-  k_diff(n) {
+  diffLinesEl(id, lines, lang, filePath) {
     const t = this.t;
-    let lines = [];
-    if (Array.isArray(n.p.hunks)) {
-      for (const h of n.p.hunks) {
-        lines.push(`@@ -${h.oldStart} +${h.newStart} @@`);
-        lines.push(...h.lines);
-      }
-    } else lines = String(n.p.text ?? "").replace(/\n$/, "").split("\n");
     const isHdr = (l) => /^(\+\+\+|---) /.test(l);
     const color = (l) => l.startsWith("+") && !isHdr(l) ? t.diffAdd : l.startsWith("-") && !isHdr(l) ? t.diffDel : l.startsWith("@@") ? t.accent : t.foreground;
     const bg = (l) => l.startsWith("+") && !isHdr(l) ? `${t.diffAdd}22` : l.startsWith("-") && !isHdr(l) ? `${t.diffDel}22` : null;
@@ -630,9 +624,20 @@ export class Renderer {
     return v_flex().min_w(0).rounded(12).bg(t.codeFill).border_1().border_color(t.line2).py(8).font_family(this.e.mono).text_size(12.5).overflow_x_scroll()
       .children(lines.map((l, i) => {
         const code = /^[-+ ]/.test(l) && !isHdr(l);
-        return h_flex().id(`d-${n.id}-${i}`).px(12).whitespace_nowrap().text_color(color(l)).when(!!bg(l), (el) => el.bg(bg(l)))
-          .child(code ? h_flex().child(div().flex_none().w(14).child(l[0] === " " ? "\u00a0" : l[0])).child(this.codeLine(l.slice(1), n.p.lang, n.p.path, hl, t.foreground)) : div().child(l || " "));
+        return h_flex().id(`d-${id}-${i}`).px(12).whitespace_nowrap().text_color(color(l)).when(!!bg(l), (el) => el.bg(bg(l)))
+          .child(code ? h_flex().child(div().flex_none().w(14).child(l[0] === " " ? "\u00a0" : l[0])).child(this.codeLine(l.slice(1), lang, filePath, hl, t.foreground)) : div().child(l || " "));
       }));
+  }
+
+  k_diff(n) {
+    let lines = [];
+    if (Array.isArray(n.p.hunks)) {
+      for (const h of n.p.hunks) {
+        lines.push(`@@ -${h.oldStart} +${h.newStart} @@`);
+        lines.push(...h.lines);
+      }
+    } else lines = String(n.p.text ?? "").replace(/\n$/, "").split("\n");
+    return this.diffLinesEl(n.id, lines, n.p.lang, n.p.path);
   }
 
   ansiColor(c, fallback) {
@@ -1374,8 +1379,126 @@ export class Renderer {
       .when(!!tools, (el) => el.child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim).opacity(0.8).child(this.node(tools))));
   }
 
+  /** Renders a chain of one or more finished thinking sections as one disclosure with Copy. */
+  thoughtChain(sections, key, took) {
+    const t = this.t;
+    if (sections.length === 1) return this.k_section(sections[0]);
+    const lead = sections[0];
+    const f = this.e.folds.get(key);
+    const collapsed = f ? f.value : this.collapsed(lead);
+    const label = took != null ? `Thought for ${dur(took)}` : "Thought";
+    const bodyNodes = [];
+    const copyParts = [];
+    for (const s of sections) {
+      const headNode = typeof s.p.head === "string" ? s.c.find((c) => c.id === s.p.head) : null;
+      for (const c of s.c) {
+        if (c === headNode || c.p.hidden) continue;
+        bodyNodes.push(c);
+        const txt = nodeText(c);
+        if (txt) copyParts.push(txt);
+      }
+    }
+    const head = h_flex().id(`tc-${key}`).gap(6).items_center().text_size(13).text_color(t.muted).cursor_pointer()
+      .on_click((_e, cx) => { cx.stop_propagation(); this.e.toggle(key, !collapsed, undefined, cx); })
+      .child(div().w(10).text_size(11).text_color(t.dim).child(collapsed ? "›" : "⌄"))
+      .child(div().child(label))
+      .child(div().text_size(11).text_color(t.dim).child(`(${sections.length})`))
+      .child(div().flex_1())
+      .when(copyParts.length > 0, (el) => el.child(this.copyBtn(`tc-${key}`, copyParts.join("\n\n"))));
+    return v_flex().gap(4).min_w(0).child(head)
+      .when(!collapsed, (el) => el.child(v_flex().gap(6).min_w(0).pl(16).text_color(t.muted).italic().children(bodyNodes.map((c) => this.node(c)))));
+  }
+
+  /** Renders a grouped work run (consecutive tool calls and thinking blocks) under one
+   *  "Worked for …" header with diff stats (+N −M) and compact collapsible step rows. */
+  workRun(run) {
+    const t = this.t;
+    if (run.running) this.e.ticking = true;
+    const allKey = `wr:${run.id}`;
+    const allOpen = !!this.e.folds.get(allKey)?.value;
+    const steps = run.steps;
+    const keep = RECENT_STEPS + 1;
+    const heldCount = !allOpen && steps.length > keep + 1 ? steps.length - keep : 0;
+    const shown = heldCount > 0 ? steps.slice(heldCount) : steps;
+    const label = run.running
+      ? "Working…"
+      : run.durationMs != null && run.durationMs >= 100
+        ? `Worked for ${dur(run.durationMs)}`
+        : `Worked · ${steps.length} ${steps.length === 1 ? "step" : "steps"}`;
+    const hasDiff = run.stat.added > 0 || run.stat.removed > 0;
+    const head = h_flex().id(`wrh-${run.id}`).h(26).mx(-6).px(6).rounded(7).gap(8).items_center().min_w(0)
+      .cursor_pointer().hover((s) => s.bg(t.line1))
+      .on_click((_e, cx) => { cx.stop_propagation(); this.e.toggle(allKey, !allOpen, undefined, cx); })
+      .child(div().flex_none().w(12).text_size(11).text_color(t.dim).child(allOpen || heldCount === 0 ? "⌄" : "›"))
+      .child(div().flex_none().text_size(12.5).font_medium().text_color(run.running ? t.working : t.muted)
+        .when(run.running, (el) => el.loop("opacity", { from: 0.45, to: 1, period: 1200 })).child(label))
+      .when(hasDiff, (el) => el.child(h_flex().id(`wrd-${run.id}`).flex_none().gap(5).px(6).h(20).items_center().rounded(6)
+        .font_family(this.e.mono).text_size(11.5).bg(t.line1).cursor_pointer().hover((s) => s.bg(t.hover))
+        .tooltip("Review changes in this turn")
+        .on_click((_e, cx) => { cx.stop_propagation(); this.e.openWorkReview?.(run); })
+        .when(run.stat.added > 0, (x) => x.child(div().text_color(t.diffAdd).child(`+${run.stat.added}`)))
+        .when(run.stat.removed > 0, (x) => x.child(div().text_color(t.diffDel).child(`−${run.stat.removed}`)))))
+      .child(div().flex_1())
+      .when(steps.length > 1, (el) => el.child(div().flex_none().font_family(this.e.mono).text_size(11).text_color(t.dim).child(`${steps.length} steps`)));
+
+    const heldRow = heldCount > 0
+      ? (() => {
+        const heldSteps = steps.slice(0, heldCount);
+        const icons = [...new Set(heldSteps.map((s) => (s.kind === "tool" ? toolGlyph(s.node.p.name) : "◈")))].slice(0, 5);
+        return h_flex().id(`wrm-${run.id}`).h(22).mx(-6).px(6).pl(22).rounded(6).gap(6).items_center()
+          .text_size(12).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.line1).text_color(t.muted))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.e.toggle(allKey, true, undefined, cx); })
+          .children(icons.map((ic, i) => div().id(`wri-${i}`).text_size(11.5).child(ic)))
+          .child(div().font_family(this.e.mono).text_size(11.5).child(`+${heldCount} earlier`));
+      })()
+      : null;
+
+    const stepEl = (st, idx) => {
+      const isLast = idx === shown.length - 1;
+      const liveFull = run.running && isLast;
+      const skey = `ws:${run.id}:${st.id}`;
+      const stepOpen = !!this.e.folds.get(skey)?.value;
+      if (st.kind === "thought") {
+        if (liveFull || st.running) return v_flex().pl(16).gap(4).children(st.sections.map((s) => this.k_section(s)));
+        return div().pl(16).child(this.thoughtChain(st.sections, skey, st.took));
+      }
+      const n = st.node;
+      if (liveFull || stepOpen) {
+        return v_flex().id(`wse-${st.id}`).pl(16).gap(4)
+          .when(stepOpen && !liveFull, (el) => el.child(h_flex().id(`wsc-${st.id}`).h(20).items_center().text_size(11).text_color(t.dim).cursor_pointer()
+            .hover((s) => s.text_color(t.muted))
+            .on_click((_e, cx) => { cx.stop_propagation(); this.e.toggle(skey, false, undefined, cx); })
+            .child("⌄ Collapse step")))
+          .child(this.k_tool(n));
+      }
+      const p = n.p;
+      const err = p.status === "error" || (p.exit != null && p.exit !== 0);
+      const title = p.intent || plain(p.title) || p.name;
+      const ms = st.took;
+      return h_flex().id(`wsl-${st.id}`).h(24).mx(-6).px(6).pl(22).rounded(6).gap(8).items_center().min_w(0)
+        .cursor_pointer().hover((s) => s.bg(t.line1))
+        .on_click((_e, cx) => { cx.stop_propagation(); this.e.toggle(skey, true, undefined, cx); })
+        .child(div().flex_none().w(14).text_size(12.5).text_color(err ? t.error : t.muted).child(toolGlyph(p.name)))
+        .child(div().flex_none().text_size(12.5).text_color(err ? t.error : t.secondary).child(title))
+        .when(p.target != null && !p.intent, (el) => el.child(this.toolTarget(p)))
+        .when(st.stat.added > 0, (el) => el.child(div().flex_none().font_family(this.e.mono).text_size(11).text_color(t.diffAdd).child(`+${st.stat.added}`)))
+        .when(st.stat.removed > 0, (el) => el.child(div().flex_none().font_family(this.e.mono).text_size(11).text_color(t.diffDel).child(`−${st.stat.removed}`)))
+        .when(p.exit != null && p.exit !== 0, (el) => el.child(div().px(4).rounded(4).bg(`${t.error}33`).text_color(t.error).text_size(10.5).font_family(this.e.mono).child(`exit ${p.exit}`)))
+        .child(div().flex_1())
+        .when(ms != null && ms >= 1000, (el) => el.child(div().flex_none().font_family(this.e.mono).text_size(11).text_color(t.dim).child(dur(ms))));
+    };
+
+    return v_flex().id(`wr-${run.id}`).w_full().min_w(0).gap(2)
+      .child(head)
+      .when(!!heldRow, (el) => el.child(heldRow))
+      .children(shown.map(stepEl));
+  }
+
   assistant(n) {
-    return this.act(n, v_flex().w_full().min_w(0).gap(8).children(this.children(n)));
+    const merged = mergeReplyThoughts(n.c);
+    return this.act(n, v_flex().w_full().min_w(0).gap(8).children(merged.map((g) => (
+      g.kind === "thoughts" ? this.thoughtChain(g.sections, `th:${n.id}:${g.id}`, g.took) : this.node(g.node)
+    ))));
   }
 
   welcome(n) {

@@ -52,6 +52,8 @@ interactive shell's PATH. [RECIPE.md](RECIPE.md) describes it for an agent to re
   an empty composer), Ctrl+V pastes an image or text (Ctrl+Shift+V text only), Ctrl+C
   copies a selection or stops omp, Ctrl+G edits the prompt in `$EDITOR`. Ctrl and Alt
   chords work on Cyrillic layouts too.
+- **Work:** consecutive tool calls and thoughts fold under one "Worked for …" row; click a
+  step to open it, or the row's `+N −M` to review the files changed.
 - **Mouse:** right-click a turn for its menu; drag an ask card right, left or up to answer
   it; drop files to paste their paths.
 - **Agents list:** each session is an agent in Herdr's list with its status, and the
