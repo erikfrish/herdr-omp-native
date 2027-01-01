@@ -22,6 +22,10 @@ One pane, the session view, on the theme's `background`, UI text 13 px, prose 14
   - Tool cards: a head row (tool glyph, name, intent, duration) and a framed body:
     ANSI output in the mono face 12.5 px, code with line numbers and light highlighting,
     diffs. Running tools show a spinner and a ticking clock.
+  - Work runs (`work.js`): consecutive tool calls and thoughts under one head row, "Worked
+    for 3.4s", its `+N −M` and step count. Steps are 24 px rows that open on a click; only the
+    last five show until the head is clicked; the running step is drawn in full. `+N −M` opens
+    a read-only review of the diffs, files on the left.
   - Sub-agent cards: status mark (✓ `success`, ✕ `error`, spinner while running), name
     13.5 px semibold, role badge, task in `muted`, facts in mono 11.5 px
     (`43 tools · 149K tok · $1.62 · 7m 43s`); click folds and unfolds the body; while

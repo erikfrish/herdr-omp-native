@@ -28,6 +28,7 @@ import { Lines } from "./lines.js";
 import { MARGIN, MEASURE, MOUNT_AHEAD, guessOf, heightsOf, pageTarget, windowOf } from "./virtual.js";
 import { cleanTitle } from "./sessions.js";
 import { Composer } from "./composer.js";
+import { collectWorkChanges, groupTranscript } from "./work.js";
 
 /** Session id → pane id for every copy (localStorage is shared and kept across restarts). */
 const readPaneMap = () => {
@@ -563,22 +564,31 @@ export default class OmpNative extends View {
     }
   }
 
+  /** Transcript entries with consecutive work blocks folded into runs (inline mode only). */
+  groupedItems(sf) {
+    const main = sf?.doc.region("main");
+    const empty = (c) => (c.k === "col" || c.k === "row") && !c.c.some((k) => !k.p.hidden);
+    const raw = (main?.c ?? []).filter((c) => !c.p.hidden && c.k !== "toast" && !empty(c));
+    if (sf?.mode === "screen") return raw.map((n) => ({ kind: "node", id: n.id, rev: n.rev ?? 0, node: n }));
+    return groupTranscript(raw);
+  }
+
   /** Creates, refreshes and drops the retained entry views for the inline transcript. */
   syncEntries(cx) {
     const sf = this.active();
-    const main = sf?.doc.region("main");
+    const items = this.groupedItems(sf);
+    this.groupedMap = new Map(items.map((g) => [g.id, g]));
     const live = new Set();
-    for (const c of main?.c ?? []) {
-      if (c.k === "toast") continue;
-      live.add(c.id);
-      const key = `${this.id}:${c.id}`;
-      const e = this.entries.get(c.id);
+    for (const g of items) {
+      live.add(g.id);
+      const key = `${this.id}:${g.id}`;
+      const e = this.entries.get(g.id);
       if (!e) {
-        ENTRIES.set(key, { view: this, id: c.id });
-        this.entries.set(c.id, { entity: cx.new(Entry, { key, rev: c.rev }), rev: c.rev, ticking: false });
-      } else if (e.rev !== c.rev) {
-        e.rev = c.rev;
-        e.entity.set_props({ key, rev: c.rev });
+        ENTRIES.set(key, { view: this, id: g.id });
+        this.entries.set(g.id, { entity: cx.new(Entry, { key, rev: g.rev }), rev: g.rev, ticking: false });
+      } else if (e.rev !== g.rev) {
+        e.rev = g.rev;
+        e.entity.set_props({ key, rev: g.rev });
       }
     }
     for (const [id, e] of this.entries) {
@@ -612,11 +622,13 @@ export default class OmpNative extends View {
 
   drawEntry_(id) {
     const sf = this.active();
-    const n = sf?.doc.get(id);
-    if (!n) return div();
+    const g = this.groupedMap?.get(id);
+    const n = g ? (g.kind === "node" ? g.node : null) : sf?.doc.get(id);
+    if (!g && !n) return div();
     const t = withPalette(theme(), this.ompTheme);
     const env = this.env(sf, t);
-    const el = new Renderer(env).node(n);
+    const R = new Renderer(env);
+    const el = g?.kind === "run" ? R.workRun(g) : R.node(n);
     const e = this.entries.get(id);
     if (e) e.ticking = env.ticking;
     return h_flex().w_full().justify_center().px(16).child(v_flex().w_full().max_w(COLUMN).min_w(0).child(el));
@@ -1039,6 +1051,22 @@ export default class OmpNative extends View {
       if (this.phase === "exited" && e.key === "enter") this.restart(cx);
       return;
     }
+    if (this.workReview) {
+      const k = chordKey(e);
+      const n = this.workReview.files.length;
+      if (k === "escape") {
+        this.workReview = null;
+        cx.stop_propagation();
+        cx.notify();
+        return;
+      }
+      if ((k === "up" || k === "down") && n > 1) {
+        this.workReview.sel = (this.workReview.sel + (k === "down" ? 1 : -1) + n) % n;
+        cx.stop_propagation();
+        cx.notify();
+        return;
+      }
+    }
     if (this.menu) {
       const k = chordKey(e);
       const actionable = this.menu.items.filter((it) => it !== "-");
@@ -1297,6 +1325,12 @@ export default class OmpNative extends View {
       },
       toggle: (id, value, base, cx) => { view.folds.set(id, { value, base }); cx?.notify(); },
       closeToast: (n, cx) => { view.closedToasts.add(`${n.id}\u0000${n.p.text ?? ""}`); cx?.notify(); },
+      openWorkReview: (run) => {
+        const files = collectWorkChanges(run);
+        if (!files.length) return;
+        view.workReview = { sf: sf.id, files, sel: 0 };
+        setShared("omp-native.review", Date.now());
+      },
       blob: (id) => view.blobs.get(id) ?? null,
       blobSize: (id) => view.blobSizes?.get(id) ?? null,
       logo: (size) => view.logo(size),
@@ -1407,7 +1441,7 @@ export default class OmpNative extends View {
       root = root.on_action(action, (_e, cx) => {
         cx.stop_propagation();
         if (this.phase !== "live") return;
-        if (this.menu) return;
+        if (this.menu || this.workReview) return;
         if (bytes === "\x03" && this.liveSelection()) {
           cx.write_to_clipboard(this.selection.text);
           return;
@@ -1452,10 +1486,8 @@ export default class OmpNative extends View {
     };
     const toasts = (main?.c ?? []).filter((c) => c.k === "toast" && !c.p.hidden && toastAlive(c));
     if (toasts.length > 0) env.ticking = true;
-    // An assistant turn whose only content was thinking or tool calls (shown as their own
-    // entries) arrives as an empty column: drawn, each would add one more 20 px gap.
-    const empty = (c) => (c.k === "col" || c.k === "row") && !c.c.some((k) => !k.p.hidden);
-    const items = (main?.c ?? []).filter((c) => !c.p.hidden && c.k !== "toast" && !empty(c));
+    const items = this.groupedItems(sf);
+    this.groupedMap = new Map(items.map((g) => [g.id, g]));
     const screen = sf.mode === "screen";
     const pad = screen ? 12 : 24;
     const zoom = Number(settings().zoom) || 1;
@@ -1466,18 +1498,18 @@ export default class OmpNative extends View {
     // of its height, which would shrink its spacer and shift the view; that is ignored.
     const now = Date.now();
     const drawn = new Set();
-    const wrap = (c) => {
-      const e = this.entries.get(c.id);
-      if (!this.drawn?.has(c.id)) this.mountedAt.set(c.id, now);
-      drawn.add(c.id);
-      return div().id(`w-${c.id}`).w_full().pb(20).flex_none()
+    const wrap = (g) => {
+      const e = this.entries.get(g.id);
+      if (!this.drawn?.has(g.id)) this.mountedAt.set(g.id, now);
+      drawn.add(g.id);
+      return div().id(`w-${g.id}`).w_full().pb(20).flex_none()
         .on_size_change((s) => {
           const h = s.height / zoom;
-          const old = this.heights.get(c.id);
-          if (old != null && h < old && Date.now() - (this.mountedAt.get(c.id) ?? 0) < 400) return;
-          this.heights.set(c.id, h);
+          const old = this.heights.get(g.id);
+          if (old != null && h < old && Date.now() - (this.mountedAt.get(g.id) ?? 0) < 400) return;
+          this.heights.set(g.id, h);
         })
-        .child(e ? e.entity : center(R.node(c), `row-${c.id}`));
+        .child(e ? e.entity : center(g.kind === "run" ? R.workRun(g) : R.node(g.node), `row-${g.id}`));
     };
     const ids = items.map((c) => c.id);
     const scroll = this.mainScroll;
@@ -1666,6 +1698,7 @@ export default class OmpNative extends View {
           .child(R.node(aside))))
       : root.child(session);
     for (const c of floating) el = el.child(this.floating(R, c, t));
+    if (this.workReview && this.workReview.sf === sf.id) el = el.child(this.workReviewEl(R, t));
     if (this.menu && this.menu.sf === sf.id) el = el.child(this.menuEl(sf, t));
     if (this.phase === "exited") el = el.child(this.exitBar(t));
     if (this.fps) el = el.child(fps_monitor());
@@ -1697,6 +1730,56 @@ export default class OmpNative extends View {
       return box.child(v_flex().w(w).max_w("100%").max_h("88%").on_scroll_wheel((_e, cx) => cx.stop_propagation()).child(R.node(c)));
     }
     return div().id(`fl-${c.id}`).absolute().inset_0().flex().items_center().justify_center().child(v_flex().max_w(COLUMN).child(R.node(c)));
+  }
+
+  /** Read-only review modal of file patches collected from one folded work run. */
+  workReviewEl(R, t) {
+    const wr = this.workReview;
+    const files = wr.files;
+    const sel = Math.max(0, Math.min(files.length - 1, wr.sel ?? 0));
+    const cur = files[sel];
+    const totAdd = files.reduce((a, f) => a + f.added, 0);
+    const totDel = files.reduce((a, f) => a + f.removed, 0);
+    const close = (_e, cx) => { cx.stop_propagation(); this.workReview = null; cx.notify(); };
+    const mono = settings().font_family || "JetBrains Mono";
+    const list = v_flex().id("wr-files").flex_none().w(260).h_full().border_r(1).border_color(t.border).p(8).gap(2).overflow_y_scroll()
+      .children(files.map((f, i) => {
+        const on = i === sel;
+        const name = f.path.split("/").pop() || f.path;
+        const dir = f.path.slice(0, Math.max(0, f.path.length - name.length));
+        return h_flex().id(`wrf-${i}`).flex_none().px(8).py(6).gap(6).items_center().rounded(6).cursor_pointer()
+          .when(on, (el) => el.bg(t.hover))
+          .when(!on, (el) => el.hover((s) => s.bg(t.line1)))
+          .on_click((_e, cx) => { cx.stop_propagation(); wr.sel = i; cx.notify(); })
+          .child(div().flex_none().w(14).font_family(mono).text_size(11).text_color(f.change === "A" ? t.diffAdd : f.change === "D" ? t.diffDel : t.accent).child(f.change))
+          .child(v_flex().flex_1().min_w(0)
+            .child(div().text_size(12.5).font_medium().truncate().text_color(t.foreground).child(name))
+            .when(!!dir, (el) => el.child(div().text_size(10.5).font_family(mono).truncate().text_color(t.dim).child(dir))))
+          .child(h_flex().flex_none().gap(4).font_family(mono).text_size(11)
+            .when(f.added > 0, (el) => el.child(div().text_color(t.diffAdd).child(`+${f.added}`)))
+            .when(f.removed > 0, (el) => el.child(div().text_color(t.diffDel).child(`−${f.removed}`))));
+      }));
+    const patch = v_flex().id("wr-patch").flex_1().min_w(0).h_full().p(14).gap(10).overflow_y_scroll()
+      .when(!!cur, (el) => el
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12.5).text_color(t.secondary).child(cur.path))
+          .when(cur.added > 0, (x) => x.child(div().font_family(mono).text_size(12).text_color(t.diffAdd).child(`+${cur.added}`)))
+          .when(cur.removed > 0, (x) => x.child(div().font_family(mono).text_size(12).text_color(t.diffDel).child(`−${cur.removed}`)))
+          .child(R.copyBtn(`wrp-${sel}`, cur.lines.join("\n"))))
+        .child(cur.lines.length ? R.diffLinesEl(`wr-${sel}`, cur.lines, cur.lang, cur.path) : div().text_size(12.5).text_color(t.dim).child("No patch lines recorded in transcript.")));
+    return div().id("wr-veil").absolute().inset_0().flex().items_center().justify_center().p(28).bg("#00000055")
+      .on_mouse_down("left", close)
+      .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .child(v_flex().id("wr-card").w(1040).max_w("100%").h("84%").rounded(12).bg(t.popover ?? t.surface).border_1().border_color(t.border).shadow_lg().overflow_hidden()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(h_flex().h(42).px(14).gap(10).items_center().border_b(1).border_color(t.border)
+          .child(div().text_size(14).font_semibold().child("Turn changes"))
+          .child(div().font_family(mono).text_size(12).text_color(t.muted).child(`${files.length} ${files.length === 1 ? "file" : "files"}`))
+          .when(totAdd > 0, (el) => el.child(div().font_family(mono).text_size(12).text_color(t.diffAdd).child(`+${totAdd}`)))
+          .when(totDel > 0, (el) => el.child(div().font_family(mono).text_size(12).text_color(t.diffDel).child(`−${totDel}`)))
+          .child(div().flex_1())
+          .child(div().id("wr-close").px(8).py(3).rounded(6).text_size(12).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(close).child("✕")))
+        .child(h_flex().flex_1().min_h(0).w_full().child(list).child(patch)));
   }
 
   /** Esc to omp, the way its pickers and settings sheets close. */
