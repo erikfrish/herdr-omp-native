@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { formatQuote, linkifyMarkdown, parseFileRef } from "../mods/omp-native/mdlinks.js";
+import { formatQuote, isShellLang, linkifyMarkdown, parseFileRef, shellProgram } from "../mods/omp-native/mdlinks.js";
 
 test("parseFileRef recognizes relative, home, absolute and path:line references", () => {
   expect(parseFileRef("src/foo.ts:42")).toEqual({ path: "src/foo.ts", line: 42, endLine: null });
@@ -20,4 +20,13 @@ test("linkifyMarkdown turns file refs into omp-file and inline code into omp-cop
 test("formatQuote prefixes every line and appends a blank line", () => {
   expect(formatQuote("line 1\n\nline 2\n")).toBe("> line 1\n>\n> line 2\n\n");
   expect(formatQuote("   ")).toBe("");
+});
+
+test("shellProgram matches runnable shell fence languages", () => {
+  expect(isShellLang("bash")).toBe(true);
+  expect(isShellLang("SH")).toBe(true);
+  expect(isShellLang("python")).toBe(false);
+  expect(shellProgram("shell")).toBe("sh");
+  expect(shellProgram("zsh")).toBe("zsh");
+  expect(shellProgram("js")).toBeNull();
 });

@@ -1,8 +1,22 @@
 // Pure helpers for interactive Markdown in omp-native:
 // - clickable file paths (`src/foo.ts:42`) and copyable inline code spans
 // - Reply with Selection blockquote formatting
+// - runnable shell fence language detection
 
 const FILE_REF = /^(?:(?:~|\.{1,2})?\/[\w./-]+|[\w.-]+\/[\w./-]+|[\w-]+\.[A-Za-z0-9]{1,8}(?=:\d))(?::(\d+)(?:-(\d+))?)?$/;
+const SHELL_LANGS = new Set(["sh", "shell", "bash", "zsh"]);
+
+export function isShellLang(lang) {
+  return SHELL_LANGS.has(String(lang ?? "").trim().toLowerCase());
+}
+
+export function shellProgram(lang) {
+  const l = String(lang ?? "").trim().toLowerCase();
+  if (l === "bash") return "bash";
+  if (l === "zsh") return "zsh";
+  if (l === "sh" || l === "shell") return "sh";
+  return null;
+}
 
 /** Parses a file reference like `src/foo.ts:42` or `/abs/a.js:10-20`, or returns null. */
 export function parseFileRef(raw) {

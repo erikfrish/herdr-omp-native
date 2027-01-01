@@ -537,6 +537,22 @@ export default class OmpNative extends View {
         (this.mediaCache ??= new Map()).set(m.key, { state: m.ok ? "ok" : "err", ok: !!m.ok, path: m.path ?? null, size: m.size ?? null, reason: m.reason ?? null, abs: m.abs ?? null });
         this.redrawEntries();
         return;
+      case "code_out": {
+        const r = this.codeRuns?.get(m.id);
+        if (r) { r.output = (r.output + String(m.text ?? "")).slice(-256 * 1024); this.redrawEntries(); }
+        return;
+      }
+      case "code_done": {
+        const r = this.codeRuns?.get(m.id);
+        if (r) {
+          r.running = false;
+          r.code = m.code ?? 0;
+          r.took = m.took ?? (Date.now() - r.started);
+          if (m.error) r.output = (r.output ? `${r.output}\n` : "") + String(m.error);
+          this.redrawEntries();
+        }
+        return;
+      }
       case "title":
         this.title = m.title;
         this.nameTab();
@@ -1367,6 +1383,22 @@ export default class OmpNative extends View {
         try {
           cx?.open_url(s);
         } catch {}
+      },
+      codeRun: (id) => view.codeRuns?.get(id) ?? null,
+      runCode: (id, shell, code, cwd, cx) => {
+        (view.codeRuns ??= new Map()).set(id, { running: true, output: "", code: null, started: Date.now(), took: null });
+        view.send({ t: "run_code", id, shell, code, cwd });
+        view.redrawEntries();
+        cx?.notify();
+      },
+      stopCode: (id, cx) => {
+        view.send({ t: "stop_code", id });
+        cx?.notify();
+      },
+      clearCode: (id, cx) => {
+        view.codeRuns?.delete(id);
+        view.redrawEntries();
+        cx?.notify();
       },
       toggle: (id, value, base, cx) => { view.folds.set(id, { value, base }); cx?.notify(); },
       closeToast: (n, cx) => { view.closedToasts.add(`${n.id}\u0000${n.p.text ?? ""}`); cx?.notify(); },
