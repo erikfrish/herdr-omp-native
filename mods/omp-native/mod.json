@@ -6,6 +6,9 @@
   "overlay": { "kind": "popup", "width": 1, "height": 1, "frame": "none" },
   "palette": [
     { "title": "omp (native): new session", "command": "mod.open", "args": { "name": "omp-native" }, "words": "omp agent chat native tern session" },
+    { "title": "omp (native): chat width normal", "command": "omp-native.width-normal", "words": "omp native chat width narrow measure column reader" },
+    { "title": "omp (native): chat width wide", "command": "omp-native.width-wide", "words": "omp native chat width wide measure column" },
+    { "title": "omp (native): chat width full", "command": "omp-native.width-full", "words": "omp native chat width full pane fill stretch" },
     { "title": "omp (native): FPS monitor on/off", "command": "omp-native.fps", "words": "omp native fps frame lag performance" },
     { "title": "omp (native): render timing log on/off", "command": "omp-native.perf", "words": "omp native perf timing lag performance" }
   ]

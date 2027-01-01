@@ -12,7 +12,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle, Textarea } from "gpui-base";
-import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, terminals, readTextFile, writeTextFile, settings, checking, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
+import { hc, exec, run, theme, props, openOverlay, closeOverlay, appHome, home, focused, spaces, panes, terminals, readTextFile, writeTextFile, settings, checking, shared, setShared, notify, playSound, window as appWindow, nextCommand, fonts } from "herdr";
 import { switchCandidate, switchView } from "./switch-view.js";
 import { hashText, svgSize, themedSvg } from "./svgpicture.js";
 import net from "net";
@@ -52,9 +52,16 @@ let SWEPT = 0;
 /** Hosts seen without a view, by address → first seen (strayHosts), whichever copy swept. */
 const STRAYS = {};
 const LOGO = `mods/${MOD}/logo.svg`;
-/** Tern's reader measure, and the composer's (measure − 144). */
+/** Tern's reader measure: the max width of floating cards and the suspended-program card. */
 const COLUMN = 880;
-const DOCK_W = 736;
+/** Chat width, as Tern's setting: the transcript's measure and the composer's (144 px inside
+ *  it); full is the pane's. Shared by every copy and kept across restarts. */
+const WIDTHS = { normal: [880, 736], wide: [1000, 856], full: [Infinity, Infinity] };
+const WIDTH_KEY = "omp-native.width";
+const widthName = () => (Object.hasOwn(WIDTHS, shared(WIDTH_KEY)) ? shared(WIDTH_KEY) : "normal");
+const measure = () => WIDTHS[widthName()];
+/** A column `w` px at most, centred; an infinite one fills the row. */
+const capped = (el, w) => (Number.isFinite(w) ? el.max_w(w) : el);
 /** Chords GPUI would use for focus traversal, sent to omp as the bytes a terminal sends. */
 const TAB_KEYS = [["tab", "omp_native_tab", "\t"], ["shift-tab", "omp_native_backtab", "\x1b[Z"]];
 /** Keys the composer's text area would take for itself that are omp's (send, stop, complete,
@@ -277,6 +284,7 @@ export default class OmpNative extends View {
           // Herdr's window has no ShellRoot, so the window-wide HUD is refused: the view
           // draws the monitor in its own corner instead.
           else if (c === "fps") this.fps = !this.fps;
+          else if (c.startsWith("width-") && Object.hasOwn(WIDTHS, c.slice(6))) setShared(WIDTH_KEY, c.slice(6));
           else if (c === "restart" && this.phase !== "live" && this.phase !== "connecting" && this.phase !== "starting") this.restart(cx);
         } catch (e) {
           console.warn(`omp-native: command ${c}:`, String(e?.message ?? e));
@@ -652,7 +660,7 @@ export default class OmpNative extends View {
     const el = g?.kind === "run" ? R.workRun(g) : R.node(n);
     const e = this.entries.get(id);
     if (e) e.ticking = env.ticking;
-    return h_flex().w_full().justify_center().px(16).child(v_flex().w_full().max_w(COLUMN).min_w(0).child(el));
+    return h_flex().w_full().justify_center().px(16).child(capped(v_flex().w_full().min_w(0), measure()[0]).child(el));
   }
 
   chooserEl(t) {
@@ -1043,7 +1051,7 @@ export default class OmpNative extends View {
   sendSize() {
     if (!this.size || !this.sock) return;
     const zoom = Number(settings().zoom) || 1;
-    const w = Math.min(this.size.width / zoom, COLUMN) - 32;
+    const w = Math.min(this.size.width / zoom, measure()[0]) - 32;
     const cols = Math.max(40, Math.floor(w / 7.8));
     const rows = Math.max(10, Math.floor(this.size.height / zoom / 18));
     if (this.sentSize?.cols === cols && this.sentSize?.rows === rows) return;
@@ -1340,7 +1348,7 @@ export default class OmpNative extends View {
       nerd: this.nerd,
       sf,
       // The column's width in px (the pane's, less the transcript's padding), for pictures.
-      width: view.size ? Math.min(COLUMN, (view.size.width / (Number(settings().zoom) || 1)) - 64) : COLUMN,
+      width: view.size ? Math.min(measure()[0], (view.size.width / (Number(settings().zoom) || 1)) - 64) : COLUMN,
       doc: sf.doc,
       now: Date.now(),
       focused: this.fh.is_focused(),
@@ -1473,6 +1481,12 @@ export default class OmpNative extends View {
 
   render_(cx) {
     this.checkSeen(cx);
+    // A new chat width lays every entry out again, as a new pane width does.
+    const width = widthName();
+    if (this.width !== width) {
+      if (this.width) { this.themeKey = null; this.heights.clear(); this.sendSize(); }
+      this.width = width;
+    }
     // Drawing means its tab is on screen: the one free omp-native pane there is this copy's.
     if (this.id && !this.pane && !checking()) this.findPane(focused()?.tab);
     const t = withPalette(theme(), this.ompTheme);
@@ -1569,7 +1583,8 @@ export default class OmpNative extends View {
     const screen = sf.mode === "screen";
     const pad = screen ? 12 : 24;
     const zoom = Number(settings().zoom) || 1;
-    const center = (el, key) => h_flex().id(key).w_full().justify_center().px(16).child(v_flex().w_full().max_w(COLUMN).min_w(0).child(el));
+    const [columnW, dockW] = measure();
+    const center = (el, key) => h_flex().id(key).w_full().justify_center().px(16).child(capped(v_flex().w_full().min_w(0), columnW).child(el));
     // Each entry sits in a wrapper that reports its height (its 20 px gap below included), so
     // the entries not drawn can be stood in for by spacers of their height. A text view lays
     // its text out a frame after it is mounted: a just-mounted entry first reports a fraction
@@ -1745,7 +1760,7 @@ export default class OmpNative extends View {
           if (this.perf && h !== this.dockH) this.perf.dock.push(`${h}[${dockKids.map((c) => c.p.role ?? c.k).join(",")}]`);
           this.dockH = h;
         })
-        .child(v_flex().w_full().max_w(DOCK_W).min_w(0).gap(6)
+        .child(capped(v_flex().w_full().min_w(0).gap(6), dockW)
           .children(docked.map((c) => {
             if (c.k !== "picker") return div().w_full().max_h(320).child(R.node(c));
             const nRows = (c.p.order?.length ?? 0) || Object.keys(c.p.items ?? {}).length;
@@ -1759,7 +1774,7 @@ export default class OmpNative extends View {
     // is, and above omp's status rows when those show.
     const hudEl = hudKids.length
       ? h_flex().id("hud").absolute().left(0).right(0).bottom(4).justify_center().px(16)
-        .child(v_flex().w_full().max_w(DOCK_W).min_w(0).gap(4).children(hudKids.map((c) => R.node(c))))
+        .child(capped(v_flex().w_full().min_w(0).gap(4), dockW).children(hudKids.map((c) => R.node(c))))
       : null;
     const transcript = v_flex().relative().flex_1().min_h(0).min_w(0).overflow_hidden().child(mainEl)
       .when(measureEls.length > 0, (el) => el.child(div().id("measure").absolute().left(0).right(0).top("100%").children(measureEls)))
