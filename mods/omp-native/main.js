@@ -29,6 +29,7 @@ import { MARGIN, MEASURE, MOUNT_AHEAD, guessOf, heightsOf, pageTarget, windowOf 
 import { cleanTitle } from "./sessions.js";
 import { Composer } from "./composer.js";
 import { collectWorkChanges, groupTranscript } from "./work.js";
+import { formatQuote } from "./mdlinks.js";
 
 /** Session id → pane id for every copy (localStorage is shared and kept across restarts). */
 const readPaneMap = () => {
@@ -1051,6 +1052,12 @@ export default class OmpNative extends View {
       if (this.phase === "exited" && e.key === "enter") this.restart(cx);
       return;
     }
+    if (this.filePreview && chordKey(e) === "escape") {
+      this.filePreview = null;
+      cx.stop_propagation();
+      cx.notify();
+      return;
+    }
     if (this.workReview) {
       const k = chordKey(e);
       const n = this.workReview.files.length;
@@ -1089,7 +1096,9 @@ export default class OmpNative extends View {
         const sf = this.surfaces.get(this.menu.sf) ?? this.active();
         const node = this.menu.node;
         this.menu = null;
-        if (o.id === "switch-view") {
+        if (o.id === "reply-selection") {
+          if (o.text && this.composer) this.composer.insertQuote(formatQuote(o.text));
+        } else if (o.id === "switch-view") {
           const tab = panes().find(p => p.pane === this.pane)?.tab;
           if (tab) openOverlay({ mod: MOD, kind: "dialog", modal: true, width: 280, height: 84, props: { switchTab: tab, pane: this.pane } });
         } else if (sf) new Renderer(this.env(sf, withPalette(theme(), this.ompTheme))).run(node, o.id, e, cx);
@@ -1163,6 +1172,12 @@ export default class OmpNative extends View {
     }
     this.entries?.clear();
     this.selection = null;
+  }
+
+  /** What a right-click adds for selected transcript text. */
+  replyItems() {
+    const text = this.liveSelection()?.text;
+    return text ? [{ id: "reply-selection", label: "Reply with Selection", text }, "-"] : [];
   }
 
   /** The transcript selection, while the text it was made in is still there: a selection
@@ -1316,11 +1331,25 @@ export default class OmpNative extends View {
         cx?.notify();
         cx?.timer.after(1550, (cx) => cx.notify());
       },
-      // GPUI opens absolute http(s) URLs only: a model's link can't hand a file:, smb: or
-      // .desktop URI to whatever the desktop registered for it.
+      // Handles custom interactive links (`omp-file://`, `omp-copy://`) plus http(s) URLs.
       open: (url, cx) => {
+        const s = String(url ?? "");
+        if (s.startsWith("omp-copy://")) {
+          const txt = decodeURIComponent(s.slice("omp-copy://".length));
+          cx?.write_to_clipboard(txt);
+          notify({ title: "Copied", body: txt.length > 80 ? `${txt.slice(0, 80)}…` : txt, level: "info", timeout: 1400 });
+          return;
+        }
+        if (s.startsWith("omp-file://")) {
+          const rest = s.slice("omp-file://".length);
+          const m = /^(.*?)(?::(\d+))?$/.exec(rest);
+          const rel = decodeURIComponent(m?.[1] ?? rest);
+          const line = m?.[2] ? Number(m[2]) : null;
+          view.openFileRef(rel, line, cx);
+          return;
+        }
         try {
-          cx?.open_url(String(url));
+          cx?.open_url(s);
         } catch {}
       },
       toggle: (id, value, base, cx) => { view.folds.set(id, { value, base }); cx?.notify(); },
@@ -1344,7 +1373,7 @@ export default class OmpNative extends View {
       openMenu: (node, items) => {
         const copyable = node.p.href ?? node.p.text ?? node.p.spans ?? node.p.label;
         const all = copyable && !items.some((it) => (typeof it === "string" ? it : it?.id) === "copy") ? [...items, "-", { id: "copy", label: "Copy" }] : items;
-        view.menu = { sf: sf.id, id: node.id, node, items: [...all, { id: "switch-view", label: "Switch to OMP (TUI)" }], at: view.pointer };
+        view.menu = { sf: sf.id, id: node.id, node, items: [...view.replyItems(), ...all, { id: "switch-view", label: "Switch to OMP (TUI)" }], at: view.pointer };
         setShared("omp-native.menu", Date.now());
       },
       // Two selections: transcript text (`selectText`, from markdown) and a range in omp's editor.
@@ -1416,7 +1445,7 @@ export default class OmpNative extends View {
         const sf = this.active();
         if (!sf || this.phase !== "live" || !this.pane) return;
         cx.stop_propagation();
-        this.menu = { sf: sf.id, items: [{ id: "switch-view", label: "Switch to OMP (TUI)" }], at: this.pointer };
+        this.menu = { sf: sf.id, items: [...this.replyItems(), { id: "switch-view", label: "Switch to OMP (TUI)" }], at: this.pointer };
         cx.notify();
       })
       // Where the pointer is, in this view's px: context menus open there.
@@ -1441,7 +1470,7 @@ export default class OmpNative extends View {
       root = root.on_action(action, (_e, cx) => {
         cx.stop_propagation();
         if (this.phase !== "live") return;
-        if (this.menu || this.workReview) return;
+        if (this.menu || this.workReview || this.filePreview) return;
         if (bytes === "\x03" && this.liveSelection()) {
           cx.write_to_clipboard(this.selection.text);
           return;
@@ -1699,6 +1728,7 @@ export default class OmpNative extends View {
       : root.child(session);
     for (const c of floating) el = el.child(this.floating(R, c, t));
     if (this.workReview && this.workReview.sf === sf.id) el = el.child(this.workReviewEl(R, t));
+    if (this.filePreview) el = el.child(this.filePreviewEl(R, t));
     if (this.menu && this.menu.sf === sf.id) el = el.child(this.menuEl(sf, t));
     if (this.phase === "exited") el = el.child(this.exitBar(t));
     if (this.fps) el = el.child(fps_monitor());
@@ -1730,6 +1760,64 @@ export default class OmpNative extends View {
       return box.child(v_flex().w(w).max_w("100%").max_h("88%").on_scroll_wheel((_e, cx) => cx.stop_propagation()).child(R.node(c)));
     }
     return div().id(`fl-${c.id}`).absolute().inset_0().flex().items_center().justify_center().child(v_flex().max_w(COLUMN).child(R.node(c)));
+  }
+
+  /** Opens a clickable `path:line` reference: in `file-editor` if installed, else in a
+   *  built-in read-only modal centred around `line`. */
+  openFileRef(raw, line, cx) {
+    const base = this.cwd || home();
+    const abs = raw.startsWith("~/") ? `${home()}/${raw.slice(2)}` : raw.startsWith("/") ? raw : `${base.replace(/\/+$/, "")}/${raw.replace(/^\.\//, "")}`;
+    this.filePreview = { path: raw, abs, line, loading: true, text: null, error: null };
+    setShared("omp-native.preview", Date.now());
+    readTextFile(`${home_()}/mods/file-editor/mod.json`).then((hasEditor) => {
+      if (hasEditor != null) {
+        this.filePreview = null;
+        const name = abs.split("/").pop() || raw;
+        run("tab.new", { name, mod: "file-editor", props: { folder: base, file: abs, ...(line ? { line } : {}) } });
+        setShared("omp-native.preview", Date.now());
+        return;
+      }
+      return readTextFile(abs).then((text) => {
+        if (!this.filePreview || this.filePreview.abs !== abs) return;
+        if (text == null) this.filePreview = { ...this.filePreview, loading: false, error: "File not found" };
+        else if (text.includes("\0")) this.filePreview = { ...this.filePreview, loading: false, error: "Binary file" };
+        else this.filePreview = { ...this.filePreview, loading: false, text };
+        setShared("omp-native.preview", Date.now());
+      }, (err) => {
+        if (!this.filePreview || this.filePreview.abs !== abs) return;
+        this.filePreview = { ...this.filePreview, loading: false, error: String(err?.message ?? err) };
+        setShared("omp-native.preview", Date.now());
+      });
+    });
+  }
+
+  /** Read-only file preview modal for clickable `path:line` references when no editor mod is installed. */
+  filePreviewEl(R, t) {
+    const fp = this.filePreview;
+    const close = (_e, cx) => { cx.stop_propagation(); this.filePreview = null; cx.notify(); };
+    const mono = settings().font_family || "JetBrains Mono";
+    let body;
+    if (fp.loading) body = div().p(16).text_size(12.5).text_color(t.dim).child("Loading…");
+    else if (fp.error) body = div().p(16).text_size(12.5).text_color(t.error).child(`${fp.error}: ${fp.abs}`);
+    else {
+      const all = String(fp.text ?? "").split(/\r?\n/);
+      const start = fp.line ? Math.max(1, fp.line - 10) : 1; // the line is in view without scrolling
+      const end = Math.min(all.length, start + 180);
+      const slice = all.slice(start - 1, end);
+      const marks = fp.line ? [{ line: fp.line, tone: "accent" }] : [];
+      body = v_flex().id("fp-code").flex_1().min_h(0).p(14).overflow_y_scroll()
+        .child(R.codeBlock("fp", slice, { start, numbered: true, marks, path: fp.abs }));
+    }
+    return div().id("fp-veil").absolute().inset_0().flex().items_center().justify_center().p(28).bg("#00000055")
+      .on_mouse_down("left", close)
+      .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .child(v_flex().id("fp-card").w(920).max_w("100%").h("80%").rounded(12).bg(t.popover ?? t.surface).border_1().border_color(t.border).shadow_lg().overflow_hidden()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(h_flex().h(40).px(14).gap(8).items_center().border_b(1).border_color(t.border)
+          .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12.5).text_color(t.foreground).child(`${fp.path}${fp.line ? `:${fp.line}` : ""}`))
+          .child(R.copyBtn("fp-path", `${fp.abs}${fp.line ? `:${fp.line}` : ""}`))
+          .child(div().id("fp-close").px(8).py(3).rounded(6).text_size(12).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(close).child("✕")))
+        .child(body));
   }
 
   /** Read-only review modal of file patches collected from one folded work run. */
@@ -1818,7 +1906,9 @@ export default class OmpNative extends View {
                 cx.stop_propagation();
                 const node = this.menu.node;
                 this.menu = null;
-                if (o.id === "switch-view") {
+                if (o.id === "reply-selection") {
+                  if (o.text && this.composer) this.composer.insertQuote(formatQuote(o.text));
+                } else if (o.id === "switch-view") {
                   const tab = panes().find(p => p.pane === this.pane)?.tab;
                   if (tab) openOverlay({ mod: MOD, kind: "dialog", modal: true, width: 280, height: 84, props: { switchTab: tab, pane: this.pane } });
                 } else new Renderer(this.env(sf, t)).run(node, o.id, e, cx);

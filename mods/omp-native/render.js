@@ -12,6 +12,7 @@ import { v_flex, h_flex, TextView, HoverCard } from "gpui-base";
 import { ansiOf, parseAnsi } from "./ansi.js";
 import { plain } from "./doc.js";
 import { RECENT_STEPS, mergeReplyThoughts, nodeText } from "./work.js";
+import { linkifyMarkdown } from "./mdlinks.js";
 import { splitFences } from "./fences.js";
 import { highlightLine } from "./highlight.js";
 import { withPalette, mix, contrast } from "./palette.js";
@@ -493,7 +494,7 @@ export class Renderer {
     const text = String(n.p.text ?? "");
     if (!text) return div();
     const parts = splitFences(text);
-    const mdEl = (id, src) => TextView.markdown(id, src).selectable(true).text_size(14).w_full()
+    const mdEl = (id, src) => TextView.markdown(id, linkifyMarkdown(src)).selectable(true).text_size(14).w_full()
       .on_link_click((url, cx) => this.e.open(url, cx))
       .on_selection_change((sel, cx) => this.e.selectText(sel?.text ?? null, n.id));
     if (!parts) return mdEl(`md-${n.id}`, text);

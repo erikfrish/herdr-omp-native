@@ -78,6 +78,18 @@ export class Composer {
     this.state.set_value("");
   }
 
+  /** Prepends/appends text (e.g. a quoted selection) into the composer and focuses it. */
+  insertQuote(quote) {
+    if (!quote) return;
+    const cur = this.state.value();
+    const sep = cur && !cur.endsWith("\n") ? "\n\n" : "";
+    const next = `${cur}${sep}${quote}`;
+    this.state.set_value(next);
+    this.state.set_selected_range({ start: next.length, end: next.length });
+    this.changed();
+    this.state.focus();
+  }
+
   value() {
     return this.state.value();
   }
