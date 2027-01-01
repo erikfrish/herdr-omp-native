@@ -83,6 +83,7 @@ session's tab under the view (zoomed over it), so Herdr shows omp's status.
 - `ps` (PowerShell on Windows) to check that a saved host is still this session's.
 - `sh -c 'command -v …'`, and if that fails your `$SHELL -ic`, once, to find bun and omp;
   on Windows `where.exe`, which looks on your PATH and in `.bun\bin`.
+- `git show`, when omp asks for a picture as it was at a git revision.
 - `bun` with `recent.ts`, to list the folder's recent sessions.
 
 No network access of its own; omp does what omp does.

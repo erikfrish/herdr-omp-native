@@ -24,7 +24,8 @@ import * as path from "node:path";
 import * as os from "node:os";
 import { TspDoc } from "./doc.js";
 import { contextLabels } from "./ctx.js";
-import { imageSize } from "./images.js";
+import { imageExt, imageSize } from "./images.js";
+import { svgSize } from "./svgpicture.js";
 import { isSessionFile, sessionDirs } from "./sessions.js";
 import type { Socket } from "bun";
 import { type OutMsg, OutputParser } from "./wire.ts";
@@ -74,9 +75,9 @@ try {
 /** Kinds the view draws. omp falls back (other kinds or `rows`) for the rest. */
 const KINDS = [
   "col", "row", "card", "section", "rule", "spacer", "text", "md", "code", "diff", "ansi", "math",
-  "image", "kv", "table", "tree", "json", "badge", "kbd", "icon", "spinner", "shimmer", "elapsed",
+  "image", "media", "kv", "table", "tree", "json", "badge", "kbd", "icon", "spinner", "shimmer", "elapsed",
   "progress", "rate", "list", "item", "tabs", "editor", "input", "button", "status", "seg", "overlay",
-  "toast", "rows", "picker", "prefs", "tool", "checklist", "agent", "meter", "effort",
+  "toast", "rows", "picker", "prefs", "tool", "checklist", "agent", "chart", "meter", "effort",
 ];
 const FEATURES = ["blobs", "dock", "adopt", "scroll", "aside"];
 
@@ -247,7 +248,7 @@ function blobRef(abs: string): string {
 
 // ─── the program ────────────────────────────────────────────────────────────
 const parser = new OutputParser();
-const env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" } as Record<string, string>;
+const env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor", TERN_BLOB_DIR: blobDir } as Record<string, string>;
 delete env.TERM_PROGRAM; // not Tern: no optimistic start, omp waits for the real hello reply
 delete env.OMPCODE;
 // The Herdr lab runs its core under a scratch HOME; omp keeps the real one (auth, sessions).
@@ -456,7 +457,7 @@ function onTsp(verb: string, params: Record<string, string>, body: string) {
         });
       } else if (value.q === "blobs") {
         const ids: string[] = Array.isArray(value.ids) ? value.ids : [];
-        reply({ r: "blobs", have: ids.filter((id) => blobs.has(id)) });
+        reply({ r: "blobs", have: ids.filter((id) => admitCachedBlob(String(id))) });
       }
       return;
     case "o": {
@@ -541,28 +542,84 @@ function replaceLive(mode: string, id: string) {
 }
 const KEPT_MAX = 2;
 
+const BLOB_MAX = 16 * 1024 * 1024;
+
+function storeBlob(bytes: Buffer, extHint?: string | null, aliasId?: string) {
+  const id = createHash("sha256").update(bytes).digest("hex");
+  const ext = extHint || imageExt(bytes) || "bin";
+  const file = path.join(blobDir, `${id}.${ext}`);
+  if (!fs.existsSync(file)) writePrivate(file, bytes);
+  else fs.utimesSync(file, new Date(), new Date()); // sent again: in use, not pruned
+  const ref = blobRef(file);
+  blobs.set(id, ref);
+  if (aliasId && aliasId !== id) blobs.set(aliasId, ref);
+  const size = ext === "svg" ? svgSize(bytes.toString("utf8")) : imageSize(bytes);
+  if (size) {
+    blobSizes.set(id, size);
+    if (aliasId && aliasId !== id) blobSizes.set(aliasId, size);
+  }
+  broadcast({ t: "blob", id, path: ref, size });
+  if (aliasId && aliasId !== id) broadcast({ t: "blob", id: aliasId, path: ref, size });
+  return { id, path: ref, size };
+}
+
+/** Verifies a blob the program wrote directly into TERN_BLOB_DIR/<sha256>, admits it into
+ *  the typed blob cache and notifies connected views. */
+function admitCachedBlob(id: string): boolean {
+  if (blobs.has(id)) return true;
+  if (!/^[0-9a-f]{64}$/.test(id)) return false;
+  const raw = path.join(blobDir, id);
+  try {
+    const st = fs.statSync(raw);
+    if (!st.isFile() || st.size > BLOB_MAX) return false;
+    const bytes = fs.readFileSync(raw);
+    if (createHash("sha256").update(bytes).digest("hex") !== id) return false;
+    storeBlob(bytes);
+    try { fs.unlinkSync(raw); } catch {}
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function onBlob(params: Record<string, string>, body: string) {
   const bytes = Buffer.from(body, "base64");
-  const id = createHash("sha256").update(bytes).digest("hex");
-  const ext = MIME_EXT[params.mime ?? ""] ?? "bin";
-  const file = path.join(blobDir, `${id}.${ext}`);
   try {
-    if (!fs.existsSync(file)) writePrivate(file, bytes);
-    else fs.utimesSync(file, new Date(), new Date()); // sent again: in use, not pruned
+    storeBlob(bytes, MIME_EXT[params.mime ?? ""] ?? null, params.id);
   } catch (e) {
     console.error("blob write failed", e);
     return;
   }
   record("out", { verb: "b", params, bytes: bytes.length });
-  blobs.set(id, blobRef(file));
-  if (params.id && params.id !== id) blobs.set(params.id, blobRef(file));
-  const size = imageSize(bytes);
-  if (size) {
-    blobSizes.set(id, size);
-    if (params.id && params.id !== id) blobSizes.set(params.id, size);
+}
+
+/** Resolves a `media` node's path (working tree, or a git `rev`) into a displayable image
+ *  cached in blobDir, or reports why it can't be previewed inline. */
+async function resolveMedia(mediaPath: string, rev: string | null) {
+  const abs = path.isAbsolute(mediaPath) ? mediaPath : path.resolve(process.cwd(), mediaPath);
+  let bytes: Buffer;
+  if (rev) {
+    const dir = path.dirname(abs);
+    const top = Bun.spawnSync(["git", "rev-parse", "--show-toplevel"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+    if (top.exitCode !== 0) return { ok: false, reason: "Not in a git repository", abs };
+    const root = top.stdout.toString("utf8").trim();
+    const rel = path.relative(root, abs).split(path.sep).join("/");
+    // The rev is the program's: never an option of git's.
+    const r = Bun.spawnSync(["git", "show", "--end-of-options", `${rev}:${rel}`], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    if (r.exitCode !== 0) return { ok: false, reason: `Not found at ${rev}`, abs };
+    if (r.stdout.byteLength > BLOB_MAX) return { ok: false, reason: "Too large", abs };
+    bytes = Buffer.from(r.stdout);
+  } else {
+    let st: fs.Stats;
+    try { st = fs.statSync(abs); } catch { return { ok: false, reason: "Not found", abs }; }
+    if (!st.isFile()) return { ok: false, reason: "Not a file", abs };
+    if (st.size > BLOB_MAX) return { ok: false, reason: "Too large", abs };
+    try { bytes = fs.readFileSync(abs); } catch { return { ok: false, reason: "Can't read file", abs }; }
   }
-  broadcast({ t: "blob", id, path: blobs.get(id), size });
-  if (params.id && params.id !== id) broadcast({ t: "blob", id: params.id, path: blobs.get(id), size });
+  const ext = imageExt(bytes);
+  if (!ext) return { ok: false, reason: "No preview", abs };
+  const stored = storeBlob(bytes, ext);
+  return { ok: true, kind: "image", path: stored.path, size: stored.size, abs };
 }
 
 function surfaceWire(s: Surface) {
@@ -682,6 +739,14 @@ function onClientLine(sock: Socket<ClientData>, line: string) {
       proc.kill("SIGTERM");
       setTimeout(() => proc.kill("SIGKILL"), 3000).unref();
       return;
+    case "media": {
+      const key = typeof msg.key === "string" ? msg.key : "";
+      const p = typeof msg.path === "string" ? msg.path : "";
+      const rev = typeof msg.rev === "string" && msg.rev ? msg.rev : null;
+      if (!key || !p) return;
+      resolveMedia(p, rev).then((res) => send(sock, { t: "media", key, ...res })).catch(() => send(sock, { t: "media", key, ok: false, reason: "Can't read file" }));
+      return;
+    }
     // A prompt from another client (Herdline on a phone): omp's own atomic `send`, which keeps a
     // displaced draft for recall, to the live composer. With images, which only omp's paste
     // attaches, into an empty composer only: each image path and the text pasted as the
